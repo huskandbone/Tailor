@@ -1,0 +1,78 @@
+name: Something's wrong
+description: Tailor did something it shouldn't, or didn't do something it should.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for telling us!
+        **Please don't attach mod files** you didn't make yourself. Just say which mod and where it's from.
+
+  - type: input
+    id: version
+    attributes:
+      label: Tailor version
+      description: In /xlplugins > Installed plugins, next to Tailor.
+      placeholder: "0.2.4"
+    validations:
+      required: true
+
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you saw, and what you expected instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to make it happen again
+      placeholder: |
+        1. Wore ...
+        2. Opened /tailor and clicked ...
+        3. ...
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Which part?
+      options:
+        - Jiggle (YAS)
+        - Refit
+        - Edits (move, size, follows)
+        - Add pieces from another mod
+        - Hair bones and physics
+        - Hair movement
+        - Hair on another race
+        - Hats
+        - Tuck my hair under a hat
+        - Body view and brushes
+        - Physics tab
+        - Save into mod
+        - Backups
+        - Fix piercing toggles
+        - The window itself
+        - Not sure
+
+  - type: input
+    id: piece
+    attributes:
+      label: The piece, its mod, and your character
+      description: The item, the mod it's from (name and where you got it), your race, and your body and size.
+      placeholder: "Hair from <mod> (from <site>); Au Ra female; Neolithe YAS AIO, Chest M"
+
+  - type: textarea
+    id: log
+    attributes:
+      label: Lines from /xllog
+      description: |
+        Type /xllog in game, type Tailor in its filter, and copy the lines from around when it went wrong (red ones especially).
+        If your Windows user name shows up in a path, cut it out.
+      render: text
+
+  - type: textarea
+    id: pictures
+    attributes:
+      label: Screenshots or a short clip
+      description: Drag them in here. Before and after shots help a lot.

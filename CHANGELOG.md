@@ -1,0 +1,89 @@
+# Changelog
+
+## 0.2.12
+
+The first public release. Tailor takes over from Yassify: everything Yassify did is in it. The newest parts:
+
+- **Size tab:** every file your mods add to you, biggest first, mod by mod, with the reasons: what other players download
+  and draw when they see you. Emotes, effects and sounds your mods swap in count too.
+- **Lighter textures:** suggested smaller sizes (face, eyes, hair, ears and hats keep every texture; dye maps are never
+  touched), a before and after picture first, Undo, and Put everything back. Or turn a whole mod off and on again.
+- **Backups:** every save and every texture change, in a folder you can pick; the first backup of each file is always
+  kept; nothing is changed if the backup folder can't be reached.
+- **Simple / All options:** Tailor starts with the everyday controls; All options shows the rest.
+- **Refit between men's bodies:** TBSE, TBSE-X, W25 and Q25, every way round.
+- Windows dragged past the edge of the game's window no longer slow the game down.
+- A switch a mod already has (Show necklace or Show bracelet on a top, for example) is never replaced by one an older
+  Tailor left behind.
+- No more guide window; most things explain themselves when you hover over them.
+
+## 0.2.11
+
+- Backups: texture backups from the Size tab show up now; views for this piece, what you're wearing, Size tab textures
+  and everything, a search, and what kind of file each one is.
+- Backups: pick your own backup folder (a drive with room is best). Backups are moved with each copy checked, and
+  nothing is removed if anything goes wrong.
+- Backups: the first backup of every file is always kept, so you can always go back to how it started.
+- Nothing is saved or shrunk if the backup folder can't be reached (an unplugged drive, for example).
+
+## 0.2.10
+
+- Size tab: lighter suggestions: bump and mask textures 1024, colour 1024 on body, tail and gear (face, eyes, hair, ears
+  and hats keep every texture), accessories 512.
+- Size tab: dye maps, effect textures and weapons are never touched (shrinking a dye map makes dye colours bleed).
+- Size tab: before and after preview (See), with zoom, before anything changes.
+- Size tab: Put everything back, for every texture the tab has changed.
+
+## 0.2.9
+
+- Size tab: every kind of file, not only textures: emotes and animations, effects, sounds, models, materials, skeleton and
+  physics, with totals for each kind and a kinds line on each mod.
+- Size tab: "Everything your mods add for you" (new default) also counts the emotes, effects and sounds your switched-on
+  mods swap in for you while they aren't playing; "Only what's on you now" is the old list.
+- Size tab: Open button on each mod, to untick its options in Penumbra.
+
+## 0.2.8
+
+New
+
+- **Size tab**: what makes your character big for other players to download and draw, mod by mod, with the reasons. Make
+  textures smaller (keeping the smaller copy already inside, or through Penumbra's texture converter), compress
+  uncompressed ones, and turn a whole mod off or back on. Every change is backed up first and can be undone.
+
+## 0.2.7
+
+- Windows dragged past the edge of the game's window are cut off instead of slowing the game down.
+
+## 0.2.6
+
+New
+
+- **Simple / All options** (top of the window): Tailor starts in Simple, with the everyday controls. All options also shows hair Parts and Races, the fine-tuning for fresh hair weights, Jiggle's Extras and the Physics tab.
+- **Hair opens where you need it**: on Movement if it already sways, on Bones if nothing on it moves.
+- **Fix piercing toggles** only shows up when Tailor finds mods whose toggles clash. It looks by itself when the window opens, and again when you press Refresh.
+- The Physics tab says at the top that it only shows things: change them in your physics mod's options.
+- **Refit between men's bodies**: TBSE, TBSE-X, W25 and Q25, every way round. Checked against outfits made for each body by their makers: Tailor's refit clips about as little as the maker's own version, and sometimes less.
+  - Bodies of one family wear "the same" skin texture, but each draws it a little differently in places (W25 against TBSE: the backs of the legs and the lower back). Points that would land on the wrong spot now follow the new body's surface instead of jumping several centimetres.
+  - The extra copies of points a body keeps for its shape keys (tighter calves and waist for boots and belts) no longer steer the refit.
+  - Cloth that sat outside the old body is kept just outside the new one, smoothly, like an elastic brush. A fuller shoulder (TBSE-X) no longer pokes through a hoodie refitted from TBSE.
+  - A body pack that is one body (TBSE, TBSE-X's SFW legs) now pairs its torso with its legs, so the waist refits right.
+- **Tuck my hair under it** (open a hat, Hair / Hats tab): hair that pokes through the hat is pressed in until it sits just inside it. The hair hanging below the hat stays as it is, and no hair goes into your scalp. Save adds it to the hair's mod as an option, "Under (the hat)", in a group of its own. Take the hat off? Pick "No hat" in that group.
+- **Add pieces from another mod** (Edits tab): piercings or earrings from mods that can't be on at the same time go into one piece, with their look. Each becomes a part you can move, or make follow your face or ears.
+- **Keep off my body** (hair; was Keep off my chest): the hair now also stays off your upper chest, upper back and butt, not only the breasts. Each shape is fitted to the body you wear.
+- **Use the game's own ears** when a Miqo'te hairstyle goes to the other sex (men's and women's ears are different).
+
+Better
+
+- Hair made for another race keeps its shine: its shading turns with the hair, so it looks as it did on the race it was made for.
+- Keep off my body fits your race. Before, its shapes sat where a Midlander's body is, so on Au Ra, Miqo'te or Roegadyn they could be several centimetres off.
+
+Fixed
+
+- Some models wouldn't open ("Unable to read beyond the end of the stream" - the Hecate hairstyle, for one).
+
+Easier to follow
+
+- The hair tabs say what each one is for, and the fine-tuning for fresh hair weights is folded away until you want it.
+- The body view says what the picked tool does.
+- Clearer names: "What each part moves with", "Move, size and what it moves with", "Up to 8 bones a point (fuller jiggle)", "Fix piercing toggles".
+- The Start here guide points to every job, hair and hats included.

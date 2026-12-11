@@ -1,0 +1,16 @@
+{
+  "Author": "Husk & Bone",
+  "Name": "Tailor",
+  "Punchline": "Change the gear you're wearing, live in game - YAS jiggle, refits, hair bones and physics, hats over your hair - save it into the mod, backed up first, and see what makes you heavy for other players.",
+  "Description": "Pick a piece you're wearing (from a Penumbra mod) and change it live on your character, then save it into the mod - the old file is backed up first and can be put back. Clothes: add YAS jiggle with sliders (per area and per part), choose how the cloth fits (As made, Tight, Soft), refit tops and bottoms to another body shape, move / turn / size / puff out any part, and fix clipping with brushes. Accessories: make piercings and earrings follow your face or ears, and add pieces from other mods to one. Hair: give hair with no bones a game hairstyle's skeleton and physics (or bones of its own), change how it moves, keep it off your body, pick what hides under hats, and make a hairstyle for another race. Hats: move and size them, flip the game's hat switches, grow a hat to fit your hair or tuck your hair under it. Pieces can be opened from any installed mod, on or off. Size: see which of your mods make you heavy for other players to download and draw, and make their textures lighter (backed up, and can be put back).",
+  "Tags": [
+    "penumbra",
+    "modding",
+    "yas",
+    "hair",
+    "gear"
+  ],
+  "RepoUrl": "https://github.com/huskandbone/Tailor",
+  "IconUrl": "https://raw.githubusercontent.com/huskandbone/Tailor/main/images/icon.png",
+  "AcceptsFeedback": false
+}

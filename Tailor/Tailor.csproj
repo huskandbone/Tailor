@@ -1,0 +1,19 @@
+<Project Sdk="Dalamud.NET.Sdk/15.0.0">
+  <PropertyGroup>
+    <Version>0.2.12</Version>
+    <Authors>Husk &amp; Bone</Authors>
+    <Description>Change the gear you are wearing, live in game, and save it into the mod with a backup.</Description>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- the art and the two rounded fonts (SIL Open Font License) live inside the DLL -->
+    <EmbeddedResource Include="Assets\icons.png" LogicalName="Tailor.icons.png" />
+    <EmbeddedResource Include="Assets\icons_s.png" LogicalName="Tailor.icons_s.png" />
+    <EmbeddedResource Include="Assets\banner.png" LogicalName="Tailor.banner.png" />
+    <EmbeddedResource Include="Assets\mascot.png" LogicalName="Tailor.mascot.png" />
+    <EmbeddedResource Include="Assets\Nunito.ttf" LogicalName="Tailor.Nunito.ttf" />
+    <EmbeddedResource Include="Assets\Fredoka.ttf" LogicalName="Tailor.Fredoka.ttf" />
+  </ItemGroup>
+</Project>
