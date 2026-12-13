@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.20
+
+- The brushes are on the Edits tab now, with Fix clipping first. Pick one and the body view opens, ready to use it.
+- The body view shows the piece as soon as you open it (it showed only your body until you changed something). On the Edits tab
+  the piece is drawn plain, with the part you picked in yellow.
+
 ## 0.2.19
 
 Everything new since 0.2.12:

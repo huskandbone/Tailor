@@ -861,6 +861,7 @@ public sealed class MainWindow : Window
     // ------------------------------------------------------------------ the open piece
     DateTime? _seenSave;
     string _sub = "";
+    (WornModel? item, string sub) _viewTab;                // the piece and tab the body view was last set for
 
     void DrawPiece()
     {
@@ -924,6 +925,7 @@ public sealed class MainWindow : Window
         if (_selectSub.Length > 0) { _sub = _selectSub; _selectSub = ""; }
         if (!tabs.Any(t => t.key == _sub)) _sub = tabs[0].key;
         Theme.Tabs("piece", tabs, ref _sub);
+        if (!ReferenceEquals(_viewTab.item, item) || _viewTab.sub != _sub) { _viewTab = (item, _sub); _p.View.TabOpened(_sub, slot); }
         float footer = ImGui.GetFrameHeightWithSpacing() * 2.4f + ImGui.GetTextLineHeightWithSpacing() * 2f;
         if (ImGui.BeginChild("##sub" + _sub, new Vector2(0, -footer), false))
         {
@@ -932,7 +934,7 @@ public sealed class MainWindow : Window
                 case "hair": DrawHairHats(s, item); break;
                 case "jiggle": DrawBreastPhysics(item); DrawJiggle(s); break;
                 case "refit": DrawRefit(s); break;
-                default: DrawShape(s); DrawAddPieces(s); break;
+                default: DrawBrushes(s); DrawShape(s); DrawAddPieces(s); break;
             }
         }
         ImGui.EndChild();
@@ -2476,6 +2478,14 @@ public sealed class MainWindow : Window
         if (s.MergeNote.Length > 0) Theme.Wrapped(s.MergeNote, s.MergeNote.StartsWith("Added") || s.MergeNote.StartsWith("The added") ? Theme.Mint : Theme.Peach);
     }
 
+    /// <summary>0.2.20: the brushes, where people look for them (they were only in the body view).</summary>
+    void DrawBrushes(Session s)
+    {
+        if (s.Model == null) return;
+        Theme.Section(Ico.Brush, "Brushes");
+        _p.View.BrushPanel(s);
+    }
+
     void DrawShape(Session s)
     {
         Theme.Section(Ico.Move, "Move, size and what it moves with");
@@ -2524,8 +2534,8 @@ public sealed class MainWindow : Window
         float inf = e.Inflate * 1000f;
         ImGui.SetNextItemWidth(300);
         if (ImGui.DragFloat("Puff out (mm)", ref inf, 0.05f, -20, 20, "%.2f")) { e.Inflate = inf / 1000f; changed = true; }
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip("On the whole piece, this moves the clothes only: the skin in it stays where it is.");
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Pushes every point out along its surface (negative pulls in) - for clipping.");
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Pushes every point out along its surface (negative pulls in) - for clipping.\n" +
+                                                    "On the whole piece, this moves the clothes only: the skin in it stays where it is.");
         bool rw = e.Reweight;
         if (!s.IsHair && Theme.Check("Copy all weights from the body", ref rw)) { e.Reweight = rw; changed = true; }
         if (!s.IsHair && ImGui.IsItemHovered()) ImGui.SetTooltip("Every point takes the bone weights of the skin under it (like Copy Weights). For tight pieces; loose cloth may follow the body too closely.");

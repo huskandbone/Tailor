@@ -118,6 +118,15 @@ public sealed class BodyView : IDisposable
         ResetCamera();
     }
 
+    /// <summary>0.2.20: the main window went to another of the piece's tabs. Edits works on the piece itself, so it's drawn plain, with
+    /// the picked part marked (by how it jiggles, cloth that doesn't is nearly black); Jiggle has the jiggle colours.</summary>
+    public void TabOpened(string tab, string slot)
+    {
+        if (slot == "Hair" || CharSpaceSlot(slot)) return;
+        if (tab == "edits" && (Mode is ViewMode.Jiggle or ViewMode.BodyPhysics)) Mode = ViewMode.Place;
+        else if (tab == "jiggle" && Mode == ViewMode.Place) Mode = ViewMode.Jiggle;
+    }
+
     public void ResetCamera() { Yaw = 0; Pitch = 0; Zoom = 1; Pan = Vector2.Zero; _quietAt = DateTime.MinValue; }
 
     /// <summary>Turns to look at one side, keeping the same spot in the middle.</summary>
@@ -211,7 +220,7 @@ public sealed class BodyView : IDisposable
         WantsMouse = hadNav;
         var body = _p.Body;
         var s = _p.Session;
-        bool havePiece = s.Item != null && s.Last != null;
+        bool havePiece = s.Item != null && s.Shown != null;
         bool charSpace = havePiece && CharSpaceSlot(s.Item!.SlotName);
         bool hair = havePiece && s.Item!.SlotName == "Hair";
         if (body == null && !(charSpace && _p.Donors.Models.Count > 0)) { ImGui.TextWrapped("No body loaded yet - My body tab."); return; }
@@ -318,9 +327,9 @@ public sealed class BodyView : IDisposable
             focus = new HashSet<string>(StringComparer.Ordinal) { ShowBone };
         string focusKey = focus == null ? "" : string.Join(",", focus);
         var key = (body, phys, mode, cam, Area, FitPiece, ShowHair, sel, _p.Donors.Version, charSpace,
-                   mode == ViewMode.BodyPhysics ? null : s.Last, (W, H, ss), focusKey + (mode == ViewMode.HairGroups && PullApart ? "|apart" : ""));
+                   mode == ViewMode.BodyPhysics ? null : s.Shown, (W, H, ss), focusKey + (mode == ViewMode.HairGroups && PullApart ? "|apart" : ""));
         if (!_busy && !Equals(key, _shownKey))
-            Start(key, body, phys, mode, havePiece ? s.Last : null, charSpace, charSpace ? s.Item!.Race : "", sel, cam, W, H, ss, focus);
+            Start(key, body, phys, mode, havePiece ? s.Shown : null, charSpace, charSpace ? s.Item!.Race : "", sel, cam, W, H, ss, focus);
 
         if (_tex != null && _frame != null)
         {
@@ -526,6 +535,62 @@ public sealed class BodyView : IDisposable
                               "the way each click at full strength. Head: paints it back onto your head (stiff)."),
     };
 
+    /// <summary>0.2.20: the brushes by what they're for, the one most people need first: the Edits tab shows these with their
+    /// headings, the body view in the same order.</summary>
+    static readonly (string title, Tool[] tools)[] ForClothes =
+    {
+        ("Skin shows through", new[] { Tool.FixClip, Tool.MatchSkin, Tool.PushOut }),
+        ("Its shape", new[] { Tool.Grab, Tool.PullIn, Tool.SmoothShape }),
+        ("How it moves", new[] { Tool.Smooth, Tool.BlurBounce }),
+    };
+    static readonly (string title, Tool[] tools)[] ForHair =
+    {
+        ("Its shape", new[] { Tool.Grab, Tool.PushOut, Tool.PullIn, Tool.SmoothShape }),
+        ("How it moves", new[] { Tool.Smooth, Tool.Stiffen, Tool.Loosen, Tool.Paint, Tool.Group }),
+    };
+
+    /// <summary>The brushes this piece can use, by what they're for.</summary>
+    static IEnumerable<(string title, List<(Tool t, string label, string tip)> brushes)> BrushesFor(Session s, bool hair) =>
+        (hair ? ForHair : ForClothes).Select(x => (x.title, x.tools.Where(t => t != Tool.Group || (s.BonesOn && s.Bones.OnHeld))
+                                                                   .Select(t => Brushes.First(b => b.t == t)).ToList()));
+
+    public bool BrushPicked => Using is not (Tool.Gizmo or Tool.Bones);
+
+    void PickBrush(Tool t)
+    {
+        Using = t;
+        if (t == Tool.Group) Mode = ViewMode.HairGroups;
+        else if (Mode == ViewMode.BodyPhysics) Mode = ViewMode.Place;         // that one leaves the piece out: nothing to brush
+    }
+
+    /// <summary>0.2.20: the brushes in the main window (Edits tab). Picking one opens the body view, where it's used.</summary>
+    public void BrushPanel(Session s)
+    {
+        bool hair = s.IsHair;
+        foreach (var (title, brushes) in BrushesFor(s, hair))
+        {
+            ImGui.TextDisabled(title);
+            int at = brushes.FindIndex(b => b.t == Using);
+            if (Theme.Segmented("eb" + title, brushes.Select(b => b.label).ToArray(), ref at, brushes.Select(b => b.tip).ToArray()))
+            {
+                PickBrush(brushes[at].t);
+                _p.ViewWindow.Show();
+            }
+        }
+        ImGui.Spacing();
+        if (!BrushPicked) { Theme.Wrapped("Pick a brush, then use it on the piece in the body view.", Theme.Muted); return; }
+        if (ToolWhat.TryGetValue(Using, out var what)) Theme.Wrapped("In the body view: " + char.ToLowerInvariant(what[0]) + what[1..], Theme.Cream);
+        if (_p.Body == null && (Using is Tool.FixClip or Tool.MatchSkin)) Theme.Wrapped("This brush needs your body: load it on the My body tab.", Theme.Peach);
+        BrushSettings(s, hair, 300);
+        if (Theme.SoftButton(Ico.Close, "Put the brush down")) Using = Tool.Gizmo;
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Back to the gizmo: clicking in the body view picks a part again.");
+        if (!_p.ViewWindow.IsOpen)
+        {
+            Theme.Flow(Theme.ButtonWidth("Open body view"));
+            if (Theme.SoftButton(Ico.Eye, "Open body view##ebv")) _p.ViewWindow.Show();
+        }
+    }
+
     static readonly (HairGroup g, string label, string tip)[] GroupChoices =
     {
         (HairGroup.Front, "In front", "Hangs down the front: held by the side hair bones (pink)."),
@@ -584,18 +649,20 @@ public sealed class BodyView : IDisposable
                 if (ImGui.RadioButton(label + "##vgo", Op == op)) Op = op;
             }
         int k = 0;
-        foreach (var (t, label, tip) in Brushes)
+        foreach (var (t, label, tip) in BrushesFor(s, hair).SelectMany(x => x.brushes))
         {
-            // hair gets its own two; the skin ones mean nothing on hair
-            if (hair ? t is Tool.FixClip or Tool.MatchSkin or Tool.BlurBounce : t is Tool.Stiffen or Tool.Loosen or Tool.Paint or Tool.Group) continue;
-            if (t == Tool.Group && !(s.BonesOn && s.Bones.OnHeld)) continue;
             if (k++ % 3 != 0) ImGui.SameLine();
-            if (ImGui.RadioButton(label + "##vb", Using == t)) { Using = t; if (t == Tool.Group) Mode = ViewMode.HairGroups; }
+            if (ImGui.RadioButton(label + "##vb", Using == t)) PickBrush(t);
             if (ImGui.IsItemHovered()) ImGui.SetTooltip(tip);
         }
         // 0.2.4: what the picked tool does, in a line (not only on hover)
         if (ToolWhat.TryGetValue(Using, out var what)) Theme.Wrapped(what, Theme.Muted);
-        if (Using is Tool.Gizmo or Tool.Bones) return;
+        if (BrushPicked) BrushSettings(s, hair, W - 110);
+    }
+
+    /// <summary>The picked brush's own settings, and Undo.</summary>
+    void BrushSettings(Session s, bool hair, float width)
+    {
         if (Using == Tool.Paint && hair) PaintPicker(s);
         if (Using == Tool.Group)
             foreach (var (g, gl, gt) in GroupChoices)
@@ -604,23 +671,23 @@ public sealed class BodyView : IDisposable
                 if (ImGui.RadioButton(gl + "##vbg", BrushGroup == g)) BrushGroup = g;
                 if (ImGui.IsItemHovered()) ImGui.SetTooltip(gt);
             }
-        ImGui.SetNextItemWidth(W - 110);
+        ImGui.SetNextItemWidth(width);
         Theme.SliderFloat("Size (cm)##vbs", ref BrushCm, 0.3f, 15f, "%.1f");
         if (Using != Tool.Group)                // a strand is in a group or it isn't
         {
-            ImGui.SetNextItemWidth(W - 110);
+            ImGui.SetNextItemWidth(width);
             float st = BrushStrength * 100;
             if (Theme.SliderFloat("Strength##vbt", ref st, 5, 100, "%.0f%%")) BrushStrength = st / 100;
         }
         if (Using == Tool.BlurBounce)
         {
-            ImGui.SetNextItemWidth(W - 110);
+            ImGui.SetNextItemWidth(width);
             Theme.SliderFloat("Softness (cm)##vbb", ref BlurCm, 1f, 8f, "%.1f");
             if (ImGui.IsItemHovered()) ImGui.SetTooltip("How far the bounce is spread: wider = a softer, longer fade.\nOn a top with big triangles, go wider than the triangles.");
         }
         if (Using == Tool.FixClip)
         {
-            ImGui.SetNextItemWidth(W - 110);
+            ImGui.SetNextItemWidth(width);
             Theme.SliderFloat("Soft edge (cm)##vbsoft", ref SoftCm, 0.3f, 8f, "%.1f");
             if (ImGui.IsItemHovered()) ImGui.SetTooltip("How far the cloth around a clipping spot eases out: wider = a gentler slope.\nSmall: only the cloth right at the spot moves.");
         }

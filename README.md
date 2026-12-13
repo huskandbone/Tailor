@@ -81,7 +81,7 @@ Most things explain themselves when you hover over them.
 | **Dress up** | Your outfit on the left; the piece you open, on the right. |
 | ↳ **Jiggle** | YAS jiggle, and how the cloth fits. |
 | ↳ **Refit** | Move a top or bottoms onto another body shape. |
-| ↳ **Edits** | Move, turn, size; what a part moves with; add pieces from another mod. |
+| ↳ **Edits** | Brushes (fix clipping and more); move, turn, size; what a part moves with; add pieces from another mod. |
 | ↳ **Hair / Hats** | Hair: bones, movement, weights, parts, hats, races. Hats: fit, the hat's switches, your hair under it. |
 | **My body** | The body the jiggle is copied from. |
 | **Physics** | What your physics mod does, and its options. |
@@ -101,7 +101,9 @@ Most things explain themselves when you hover over them.
 
 ## What's new
 
-**0.2.19** is the newest: long hair that moves well and keeps off your body (Held), softer clipping brushes, and a fix for skin showing through some tops after adding YAS.
+**0.2.20** is the newest: the brushes, Fix clipping first, are on the Edits tab, and the body view shows your piece as soon as you open it.
+
+**0.2.19**: long hair that moves well and keeps off your body (Held), softer clipping brushes, and a fix for skin showing through some tops after adding YAS.
 
 **0.2.12** is the first public release: the Size tab (what makes you heavy for other players, and lighter textures), backups in a folder you pick, a simpler view to start in (All options shows the rest), refits between men's bodies, tuck your hair under a hat, and add pieces from another mod. The full story is in the [changelog](CHANGELOG.md).
 

@@ -34,6 +34,10 @@ public sealed class Session : IDisposable
         : "(Nothing else changed - this save just tidies the bone names so an item swap keeps them.)";
     public EditSettings Edit = new();
     public EditResult? Last;
+    EditResult? _asOpened;
+    /// <summary>0.2.20: the piece as it is now, for the body view: the edited one, or before any change the one in the file (the
+    /// view showed only your body until something was changed, and no brushes).</summary>
+    public EditResult? Shown => Last ?? _asOpened;
     public string Status = "";
     public string Error = "";
     public bool ShowingOriginal;
@@ -317,7 +321,7 @@ public sealed class Session : IDisposable
             Edit.Yas.Master = Math.Clamp(c.MasterJiggle, 0f, 1f);
             foreach (var (k, v) in c.Strength)
                 if (Enum.TryParse<YasRegion>(k, out var r)) Edit.Yas.Strength[r] = Math.Clamp(v, 0f, 1f);
-            Last = null; Error = ""; Status = NeedsRepair ? RepairHint : $"Opened {item.Label}."; SavedAt = null; OpenedAt = DateTime.UtcNow;
+            Last = null; _asOpened = new EditResult { Bytes = Original }; Error = ""; Status = NeedsRepair ? RepairHint : $"Opened {item.Label}."; SavedAt = null; OpenedAt = DateTime.UtcNow;
             _cache.Clear();
             _p.BodyFor(item.Race);
             // no seam matching of any kind (0.1.14)
@@ -338,7 +342,7 @@ public sealed class Session : IDisposable
         _cts?.Cancel();
         _p.Penumbra.StopPreview();
         if (Item != null) _p.Penumbra.RedrawPlayer();
-        Item = null; Model = null; Last = null; ShowingOriginal = false; EditedAt = null;
+        Item = null; Model = null; Last = null; _asOpened = null; ShowingOriginal = false; EditedAt = null;
         TuckOn = false; Tucked = null; _tuckKey = ""; _tuckPreview.Clear(); TuckNote = ""; TuckBusy = false;
         MergeFrom = null; MergeFiles.Clear(); MergedLabels.Clear(); _mergePreview.Clear(); _beforeMerge = null; MergeNote = "";
     }
