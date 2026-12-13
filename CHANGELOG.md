@@ -1,5 +1,54 @@
 # Changelog
 
+## 0.2.19
+
+Everything new since 0.2.12:
+
+- **Long hair that moves well:** tick Add hair bones (Hair / Hats > Bones) and pick Held. Long hair swings as one piece, front
+  and back, and keeps off your body instead of sinking into it. Every race. Twintails and ponytails too.
+- **Hair groups:** the body view shows which hair is held in front and behind. Pull apart spreads the groups out, and the
+  Groups brush moves a strand to another group, or keeps it as it was made.
+- **Fixed:** adding YAS to some tops could leave bits of skin showing through your clothes, and long thin shadows. For a piece
+  you already saved, open it and press Save into mod.
+- **Softer clipping brushes:** Fix clipping fades out at its edges and catches skin in the middle of big triangles. Pull out
+  pulls cloth straight away from the skin. New: Smooth shape, for lumps and dents, and Mirror left/right.
+- Brushes and Puff out only move the clothes. The skin in a piece stays where it is.
+
+## 0.2.18
+
+- Hair: "Held" makes any long hair move the same good way, front and back, whatever bones it was on before. To keep a
+  strand as it was, mark it "As made" with the Groups brush.
+
+## 0.2.17
+
+- Hair: the bones a hair came with stay for the hair that isn't held, from several hairstyles too.
+- High ponytails and pigtails that are held bend from their tie down.
+
+## 0.2.16
+
+- Hair: "Held" holds long hair down your back too, on the game's long back hair bones, kept off your shoulders, arms and
+  back. Hair that is long in front and behind gets both.
+
+## 0.2.15
+
+- Hair: "Held in front" (Hair / Hats > Bones), for twintails and long hair that hangs down the front. That hair keeps its
+  shape and swings as one piece, kept off your chest and shoulders. The rest of the hair stays as it was made. Every race.
+- Body view: Hair: groups shows which hair is held, Pull apart spreads the groups out, and the Groups brush moves hair from
+  one group to another.
+
+## 0.2.14
+
+- The push, pull, grab, smooth shape and Fix clipping brushes only move the clothes now: the skin in a piece (neck, arms,
+  chest) stays where it is. The whole piece's Puff out too.
+
+## 0.2.13
+
+- Fixed: adding YAS to some tops could leave bits of skin showing through your clothes, and long thin shadows. New saves
+  are right; for a piece already saved, open it and press Save into mod.
+- Clipping brushes: Fix clipping now fades out at the edges (Soft edge) and catches skin coming through the middle of big
+  triangles, so it no longer looks blocky. Push out is now Pull out: it pulls cloth straight away from the skin.
+- New brush: Smooth shape, for lumps and dents. Mirror left/right works for the shape brushes and Grab.
+
 ## 0.2.12
 
 The first public release. Tailor takes over from Yassify: everything Yassify did is in it. The newest parts:

@@ -27,6 +27,7 @@ Pick a piece you're wearing (from any Penumbra mod), change it, and see it chang
 
 **Hair**
 - **Bones and physics** for hair that sits still like a helmet: put it on a game hairstyle's own skeleton (Tailor picks the best fit), or give it bones of its own.
+- **Held:** long hair swings as one piece, front and back, and keeps off your body instead of sinking into it.
 - **Movement:** bounce, swing, weight, wind - and keep it off your body (breasts, upper chest, upper back, butt).
 - **Under hats:** pick which parts of the hair hide when you wear a hat.
 - **Another race:** make a hairstyle for another race, fitted to its head.
@@ -99,6 +100,8 @@ Most things explain themselves when you hover over them.
   Neolithe refits) is in Tailor, and Yassify gets no more updates.
 
 ## What's new
+
+**0.2.19** is the newest: long hair that moves well and keeps off your body (Held), softer clipping brushes, and a fix for skin showing through some tops after adding YAS.
 
 **0.2.12** is the first public release: the Size tab (what makes you heavy for other players, and lighter textures), backups in a folder you pick, a simpler view to start in (All options shows the rest), refits between men's bodies, tuck your hair under a hat, and add pieces from another mod. The full story is in the [changelog](CHANGELOG.md).
 

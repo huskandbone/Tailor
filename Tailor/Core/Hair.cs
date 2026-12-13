@@ -19,6 +19,7 @@ public enum HairSource
     Own,       // as the mod made them
     Moved,     // as made, but weights on bones you don't have go onto ones you do
     Fresh,     // made fresh on the bones you have: stiff roots, loose ends
+    Held,      // 0.2.15: long hair held like the game's side hair (HeldHair), the rest as made
 }
 
 /// <summary>Settings for weights made fresh (the add-on's Auto-Weight Hair defaults).</summary>

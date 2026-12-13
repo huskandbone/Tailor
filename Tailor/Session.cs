@@ -22,13 +22,15 @@ public sealed class Session : IDisposable
     /// point - it misses weights some exporters store another way, and the game misreads the result).</summary>
     /// <summary>0.2.2: or its bone names were added by 0.2.1 or older in a way Penumbra can't read past (an item swap or
     /// Advanced Editing then saves those bones with no name).</summary>
-    public bool NeedsRepair => Model != null && !_repairSaved && (Model.AnyMixedWeights || !Model.NamesReadableByPenumbra);
+    public bool NeedsRepair => Model != null && !_repairSaved && (Model.AnyMixedWeights || Model.AnyEightUnmarked || !Model.NamesReadableByPenumbra);
     bool _repairSaved;                                // this session's save already put it right on disk
     public string RepairHint => Model != null && Model.AnyMixedWeights
         ? "This piece was saved by an older Tailor that left its 8-bone change half done (it can crease in game). Save into mod to fix it."
+        : Model != null && Model.AnyEightUnmarked
+        ? "This piece holds 8 bones to a point but isn't marked that way (Tailor 0.2.12 and older left that out). It can show as bits of skin through your clothes, or long thin shadows. Save into mod to fix it."
         : "This piece was saved by an older Tailor whose bone names a Penumbra item swap or Advanced Editing would lose. Save into mod to fix it before you swap it.";
-    public string RepairNote => Model != null && Model.AnyMixedWeights
-        ? "(Nothing else changed - this save just fixes the half-done 8-bone change.)"
+    public string RepairNote => Model != null && (Model.AnyMixedWeights || Model.AnyEightUnmarked)
+        ? "(Nothing else changed - this save just finishes the 8-bone change an older Tailor left half done.)"
         : "(Nothing else changed - this save just tidies the bone names so an item swap keeps them.)";
     public EditSettings Edit = new();
     public EditResult? Last;
@@ -105,6 +107,8 @@ public sealed class Session : IDisposable
             return _workRig;
         }
     }
+    /// <summary>0.2.15: the bones' files the last result needs (held hair: by what it rides).</summary>
+    public HairBoneFiles? LastBones;
     /// <summary>The new bones' files, when they're on and ready (what the preview and Save add).</summary>
     public HairBoneFiles? ActiveBones => BoneFiles == null || Rig == null ? null
         : BoneFiles.PhybOnly ? (!BonesOn && Bones.Tuned ? BoneFiles : null)
@@ -202,15 +206,26 @@ public sealed class Session : IDisposable
     public void StartBones()
     {
         BonesOn = true; Placing = false; KeepHairWeights = false;
-        if (Locks.Count > 0) { Bones.Manual = true; Bones.Game = false; }
+        if (Locks.Count > 0) { Bones.Manual = true; Bones.Game = false; Bones.Held = false; }
+        else if (Model != null && Rig != null && HeldHair.Suits(Hair.RigPoints(Model, Rig), Rig)) UseHeld();
         else UseGameBest();
         UpdateBones();
+    }
+
+    /// <summary>0.2.15: the hair on the game's side hair skeleton, its long front hair held (HeldHair), the rest as made. Call
+    /// UpdateBones after.</summary>
+    public void UseHeld()
+    {
+        Bones.Game = true; Bones.Held = true; Bones.Manual = false; Placing = false; GameSkelAuto = false;
+        Bones.GameSkel = HeldHair.Skel;
+        KeepHairWeights = false;
+        _boneWant = "";
     }
 
     /// <summary>The hair on the game hairstyle that fits it best (again), weights by height. Call UpdateBones after.</summary>
     public void UseGameBest()
     {
-        Bones.Game = true; Bones.Manual = false; Placing = false; GameSkelAuto = true; Edit.Hair.Bands = true;
+        Bones.Game = true; Bones.Held = false; Bones.Manual = false; Placing = false; GameSkelAuto = true; Edit.Hair.Bands = true;
         KeepHairWeights = false;
         _boneWant = "";
     }
@@ -225,7 +240,7 @@ public sealed class Session : IDisposable
     {
         if (skel <= 0) return;
         BonesOn = true; Placing = false;
-        Bones.Game = true; Bones.Manual = false; Bones.GameSkel = skel; GameSkelAuto = false;
+        Bones.Game = true; Bones.Held = false; Bones.Manual = false; Bones.GameSkel = skel; GameSkelAuto = false;
         KeepHairWeights = true;
         Edit.Whole.Source = moveOthers ? HairSource.Moved : HairSource.Own;
         _boneWant = "";
@@ -386,7 +401,12 @@ public sealed class Session : IDisposable
     public void UpdateBones()
     {
         var item = Item; var rig = Rig; var model = Model;
-        if (!BonesOn) { UpdateOwnTune(); return; }
+        if (!BonesOn)
+        {
+            if (Edit.Whole.Source == HairSource.Held) Edit.Whole.Source = HairSource.Own;      // its bones go with it
+            UpdateOwnTune();
+            return;
+        }
         if (item == null || model == null || !IsHair) return;
         if (rig == null) { BoneNote = RigBusy ? "Reading your hair bones first..." : "Your hair bones aren't read yet - Read my hair bones again."; return; }
         if (!rig.KaoKnown || rig.Race.Length == 0 || Est.Names(rig.Race) == null)
@@ -564,11 +584,17 @@ public sealed class Session : IDisposable
             return;
         }
         int gs = settings.GameSkel;
-        string want = $"{settings.Key}|{set}|{rig.Race}|game" + ChestKey(settings.Chest ? ChestShapes() : null);
+        // 0.2.17: the bones the hair came with stay: their skeletons, by the bones' names
+        var came = settings.Held && Model != null ? HeldHair.OwnSkels(Model) : new List<int>();
+        var model = Model;
+        string want = $"{settings.Key}|{set}|{rig.Race}|game|{string.Join(",", came)}{(settings.Held && model != null && HeldHair.MadeForBack(model) ? "b" : "")}" + ChestKey(settings.Chest ? ChestShapes() : null);
         if (want == _boneWant && (BoneFiles != null || BoneBusy)) return;
         _boneWant = want;
         string skPath = Est.SkeletonPath(rig.Race, gs), phPath = Est.PhysicsPath(rig.Race, gs);
         string skFile = SrcFile(skPath), phFile = SrcFile(phPath);
+        string backSk = Est.SkeletonPath(rig.Race, HeldHair.BackSkel), backPh = Est.PhysicsPath(rig.Race, HeldHair.BackSkel);
+        string backSkFile = settings.Held ? SrcFile(backSk) : "", backPhFile = settings.Held ? SrcFile(backPh) : "";
+        var cameFiles = came.Select(n => (n, sk: Est.SkeletonPath(rig.Race, n), ph: Est.PhysicsPath(rig.Race, n))).Select(x => (x.n, x.sk, x.ph, skFile: SrcFile(x.sk), phFile: SrcFile(x.ph))).ToList();
         var kao = rig.KaoRest;
         var chest = settings.Chest ? ChestShapes() : null;
         BoneBusy = true;
@@ -580,22 +606,51 @@ public sealed class Session : IDisposable
             {
                 var sk = Src(skFile, skPath) ?? throw new InvalidDataException($"the game has no hair skeleton h{gs:D4} for your race");
                 var ph = Src(phFile, phPath);
-                HashSet<string>? sim = null;
-                try { if (ph != null) sim = PhybDoc.Read(ph).Simulated(); } catch { }
-                bones = GameHairSkeleton.Read(sk, kao, sim ?? new HashSet<string>(StringComparer.Ordinal));
-                int moving = bones.Count(b => b.Moves && b.Name.StartsWith("j_ex_h", StringComparison.Ordinal));
-                if (moving == 0) throw new InvalidDataException($"skeleton h{gs:D4}'s physics moves none of its bones");
-                if (settings.Tuned)
+                if (settings.Held)
                 {
-                    // its movement changed: the hair gets its own copy of that skeleton (under the hairstyle's own number) and
-                    // a physics file with the changes - the game's hairstyle stays as it is
-                    if (ph == null) throw new InvalidDataException($"skeleton h{gs:D4} has no physics to change");
-                    var doc = PhybDoc.Read(ph);
-                    PhybTune.Apply(doc, settings, null, chest);
-                    files = new HairBoneFiles { Race = rig.Race, HairSet = set, Skel = set, GameSkel = gs, Sklb = sk, Phyb = doc.Write(), Bones = moving,
-                                                Made = $"a copy of the game's hair skeleton h{gs:D4}, its movement changed" };
+                    // 0.2.15: the side hair's bones and the back hair's; which files it needs shows once its weights are made
+                    if (ph == null) throw new InvalidDataException($"skeleton h{gs:D4} has no physics");
+                    var sk2 = Src(backSkFile, backSk) ?? throw new InvalidDataException($"the game has no hair skeleton h{HeldHair.BackSkel:D4} for your race");
+                    var ph2 = Src(backPhFile, backPh) ?? throw new InvalidDataException($"skeleton h{HeldHair.BackSkel:D4} has no physics");
+                    var from = new List<HeldHair.Source> { new() { Skel = gs, Sklb = sk, Phyb = ph }, HeldHair.BackFor(model, sk2, ph2) };
+                    foreach (var x in cameFiles)
+                    {
+                        // one that can't be used is left out: hair on it is held, or rides your head
+                        try
+                        {
+                            if (Src(x.skFile, x.sk) is not { } sk3 || Src(x.phFile, x.ph) is not { } ph3) continue;
+                            var more = new HeldHair.Source { Skel = x.n, Sklb = sk3, Phyb = ph3 };
+                            var theirs = HeldHair.Bones(new[] { more }, kao);
+                            if (!theirs.Any(b => b.Moves)) continue;
+                            HeldHair.Files(rig.Race, set, from.Append(more).ToList(), from.Append(more).SelectMany(y => HeldHair.Bones(new[] { y }, kao)).Select(b => b.Name).ToHashSet(), null);
+                            from.Add(more);
+                        }
+                        catch (Exception e) { Plugin.Log.Warning(e, $"Tailor: hair skeleton h{x.n:D4} left out"); }
+                    }
+                    bones = HeldHair.Bones(from, kao);
+                    Action<PhybDoc>? tune = settings.Tuned ? d => PhybTune.Apply(d, settings, null, chest) : null;
+                    files = HeldHair.Files(rig.Race, set, from, new HashSet<string>(), tune);
+                    files.HeldFor = rides => HeldHair.Files(rig.Race, set, from, rides, tune);
                 }
-                else files = new HairBoneFiles { Race = rig.Race, HairSet = set, Skel = gs, GameSkel = gs, EstOnly = true, Bones = moving, Made = $"the game's hair skeleton h{gs:D4}" };
+                else
+                {
+                    HashSet<string>? sim = null;
+                    try { if (ph != null) sim = PhybDoc.Read(ph).Simulated(); } catch { }
+                    bones = GameHairSkeleton.Read(sk, kao, sim ?? new HashSet<string>(StringComparer.Ordinal));
+                    int moving = bones.Count(b => b.Moves && b.Name.StartsWith("j_ex_h", StringComparison.Ordinal));
+                    if (moving == 0) throw new InvalidDataException($"skeleton h{gs:D4}'s physics moves none of its bones");
+                    if (settings.Tuned)
+                    {
+                        // its movement changed: the hair gets its own copy of that skeleton (under the hairstyle's own number) and
+                        // a physics file with the changes - the game's hairstyle stays as it is
+                        if (ph == null) throw new InvalidDataException($"skeleton h{gs:D4} has no physics to change");
+                        var doc = PhybDoc.Read(ph);
+                        PhybTune.Apply(doc, settings, null, chest);
+                        files = new HairBoneFiles { Race = rig.Race, HairSet = set, Skel = set, GameSkel = gs, Sklb = sk, Phyb = doc.Write(), Bones = moving,
+                                                    Made = $"a copy of the game's hair skeleton h{gs:D4}, its movement changed" };
+                    }
+                    else files = new HairBoneFiles { Race = rig.Race, HairSet = set, Skel = gs, GameSkel = gs, EstOnly = true, Bones = moving, Made = $"the game's hair skeleton h{gs:D4}" };
+                }
             }
             catch (Exception e) { err = e.Message; Plugin.Log.Warning(e, "Tailor: couldn't read the game's hair skeleton"); }
             _p.Framework.RunOnFrameworkThread(() =>
@@ -604,7 +659,7 @@ public sealed class Session : IDisposable
                 BoneBusy = false;
                 BonePlan = null; BoneFiles = files; _gameBones = bones;
                 BoneNote = err.Length > 0 ? "Couldn't use that skeleton: " + err : "";
-                if (files != null && !KeepHairWeights && Edit.Whole.Source != HairSource.Fresh) Edit.Whole.Source = HairSource.Fresh;
+                if (files != null && !KeepHairWeights) Edit.Whole.Source = settings.Held ? HairSource.Held : HairSource.Fresh;
                 Changed();
             });
         });
@@ -826,7 +881,7 @@ public sealed class Session : IDisposable
                 LocksBefore();
                 Locks = locks;
                 LockSel = -1;
-                Bones.Manual = true; Bones.Game = false; Bones.Like = skel;
+                Bones.Manual = true; Bones.Game = false; Bones.Held = false; Bones.Like = skel;
                 LocksChanged();
             });
         });
@@ -1451,6 +1506,7 @@ public sealed class Session : IDisposable
             {
                 var r = GearEditor.Apply(bytes, settings, body, ct, _cache, donors, seams, rig, otherSkin: otherSkin, refit: refit);
                 if (ct.IsCancellationRequested) return;
+                if (bones != null) bones = HeldHair.Pick(bones, r.Bytes);
                 string? file = null;
                 var extra = new Dictionary<string, string>();
                 if (preview)
@@ -1472,7 +1528,7 @@ public sealed class Session : IDisposable
                 _p.Framework.RunOnFrameworkThread(() =>
                 {
                     if (Item != item) return;
-                    Last = r; Error = "";
+                    Last = r; LastBones = bones; Error = "";
                     Status = settings.Any ? Summary(r) : NeedsRepair ? RepairHint : bones != null ? $"The hair as it is, {bones.BoneNoteShort}." : "No changes.";
                     if (preview && file != null)
                     {
@@ -1505,6 +1561,7 @@ public sealed class Session : IDisposable
         if (r.TightPoints > 0) bits.Add($"{r.TightPoints:N0} copy the skin under them");
         if (r.SoftPoints > 0) bits.Add($"{r.SoftPoints:N0} soft");
         if (r.RefitPoints > 0) bits.Add($"refit: {r.RefitPoints:N0} points moved (up to {r.RefitMost * 100:0.0} cm)");
+        if (r.HairHeld > 0) bits.Add($"{r.HairHeld:N0} hair points held");
         if (r.HairFresh > 0) bits.Add($"{r.HairFresh:N0} hair points with fresh weights");
         if (r.HairPosed > 0) bits.Add($"{r.HairPosed:N0} reshaped by posed locks");
         if (r.HairMoved > 0) bits.Add($"{r.HairMoved:N0} moved onto your hair bones");
@@ -1571,6 +1628,7 @@ public sealed class Session : IDisposable
                 if (bones != null)
                 {
                     // the hair, its new skeleton and physics, and the option file that loads them - one backup set
+                    bones = HeldHair.Pick(bones, r.Bytes);
                     var set = HairBoneSave.Files(modRoot, item.RelPath, bones, out boneNote);
                     set[item.RelPath] = r.Bytes;
                     var expectSet = new Dictionary<string, string> { [item.RelPath] = expect };

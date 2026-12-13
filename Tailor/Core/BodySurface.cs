@@ -61,6 +61,17 @@ public sealed class BodySurface
         return true;
     }
 
+    /// <summary>0.2.14: skin the shape brushes and the whole piece's Puff out never move: your skin, and the body's own bits on it
+    /// (nails and such). Jewellery and underwear that borrow the body's naming still move; a big mesh always counts as skin.</summary>
+    public static bool StaysPut(string mat, int vertexCount)
+    {
+        if (!SkinMat.IsMatch(mat)) return false;
+        if (IsSkinMaterial(mat) || vertexCount >= 5000) return true;
+        var m = mat.ToLowerInvariant();
+        foreach (var bit in new[] { "nail", "pube", "bpf", "penis" }) if (m.Contains(bit)) return true;
+        return false;
+    }
+
     /// <summary>Adds a body model's LOD 0 meshes (use(mesh number, material,
     /// point count) picks which; default: the skin).</summary>
     public int Add(MdlFile m, string label, Func<int, string, int, bool>? use = null)

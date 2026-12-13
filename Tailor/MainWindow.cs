@@ -1245,6 +1245,9 @@ public sealed class MainWindow : Window
                                          "bones more and more toward its ends. For stiff hair, or hair that sways in the wrong places."),
     };
 
+    static readonly (HairSource src, string label, string tip) HeldSource =
+        (HairSource.Held, "Held", "Long hair in front and behind is held by the game's long hair bones; the rest keeps the weights it was made with (Bones tab).");
+
     void DrawHair(Session s)
     {
         var rig = s.WorkRig;
@@ -1320,8 +1323,9 @@ public sealed class MainWindow : Window
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("Weights:");
         ImGui.SameLine();
-        int wi = Array.FindIndex(HairSources, x => x.src == whole);
-        if (Theme.Segmented("hw", HairSources.Select(x => x.label).ToArray(), ref wi, HairSources.Select(x => x.tip).ToArray())) { w.Source = HairSources[wi].src; changed = true; }
+        var sources = s.BonesOn && s.Bones.OnHeld ? HairSources.Prepend(HeldSource).ToArray() : HairSources;
+        int wi = Array.FindIndex(sources, x => x.src == whole);
+        if (Theme.Segmented("hw", sources.Select(x => x.label).ToArray(), ref wi, sources.Select(x => x.tip).ToArray())) { w.Source = sources[wi].src; changed = true; }
         float sway = w.Sway * 100f;
         ImGui.SetNextItemWidth(260);
         if (Theme.SliderFloat("Sway##hsw", ref sway, 0, 200, "%.0f%%")) { w.Sway = Math.Clamp(sway / 100f, 0f, 2f); changed = true; }
@@ -1499,9 +1503,12 @@ public sealed class MainWindow : Window
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("Place them:");
         ImGui.SameLine();
-        int way = b.Game ? 0 : b.Manual ? 2 : 1;
-        if (Theme.Segmented("hbway", new[] { "A game skeleton", "Auto", "Myself" }, ref way,
-                new[] { "Recommended. The hair goes on the bones of one of the game's hairstyles, with that hairstyle's own physics -\n" +
+        int way = b.OnHeld ? 0 : b.Game ? 1 : b.Manual ? 3 : 2;
+        if (Theme.Segmented("hbway", new[] { "Held", "A game skeleton", "Auto", "Myself" }, ref way,
+                new[] { "Best for long hair: twintails, hair down the front, hair down the back. It goes on the game's own long hair bones: it\n" +
+                        "keeps the curve it was made with, each lock swings as one piece, and shapes on your chest, shoulders, arms and\n" +
+                        "back keep it off you. The rest of the hair stays as it was made. Works for every race.",
+                        "Recommended for other hair. The hair goes on the bones of one of the game's hairstyles, with that hairstyle's own physics -\n" +
                         "the collision with your head, shoulders and back, and the way each lock swings, exactly as the game made\n" +
                         "them. No new skeleton or physics file: just the EST edit that loads it (as some hair mods do).\n" +
                         "Tailor picks the hairstyle whose bones fit this hair best. The weights are made fresh on its bones\n" +
@@ -1509,14 +1516,22 @@ public sealed class MainWindow : Window
                         "New bones of the hair's own: Tailor finds the locks from the hair's shape and makes a skeleton and a physics file.",
                         "New bones of the hair's own, where you put them in the body view: how many bones each lock has, how much of\n" +
                         "the hair rides it and how far round it, and how loose it swings." },
-                new[] { Ico.Game, Ico.Wand, Ico.Hand }))
+                new[] { Ico.Star, Ico.Game, Ico.Wand, Ico.Hand }))
         {
-            b.Game = way == 0; b.Manual = way == 2;
+            if (way == 1) s.UseGameBest();
+            else if (way == 0) s.UseHeld();
+            else { b.Game = false; b.Held = false; b.Manual = way == 3; }
             s.KeepHairWeights = false;
-            if (way != 2) s.Placing = false;
-            if (way == 0) s.Edit.Hair.Bands = true;
+            if (way != 3) s.Placing = false;
             changed = true;
-            if (way != 1) ShowBones();
+            if (way != 2) ShowBones();
+        }
+        if (b.OnHeld)
+        {
+            DrawHeld(s);
+            if (changed) s.UpdateBones();
+            DrawBoneStatus(s, b);
+            return;
         }
         if (b.Game)
         {
@@ -1587,6 +1602,26 @@ public sealed class MainWindow : Window
         ChestCheck(s, b, ref changed, "hb");
         if (changed) s.UpdateBones();
         DrawBoneStatus(s, b);
+    }
+
+    /// <summary>0.2.15: long hair held: how much of the hair that is, and where to put right what was sorted wrong.</summary>
+    void DrawHeld(Session s)
+    {
+        if (s.Last is { } r && r.HairGroups.Count > 0)
+        {
+            int all = Math.Max(1, r.HairGroups.Values.Sum(g => g.group.Length));
+            string Share(HairGroup g) => $"{100f * r.HairGroups.Values.Sum(x => x.group.Count(y => y == g)) / all:0}%";
+            int held = r.HairHeld;
+            if (held == 0) Theme.Wrapped("Nothing on this hair hangs down, so nothing is held. A game skeleton will suit it better, or mark the hair with the Groups brush. A game skeleton will suit it better, or mark the hair with the Groups brush.", Theme.Peach);
+            else ImGui.TextWrapped($"Held in front: {Share(HairGroup.Front)} of the hair. Held behind: {Share(HairGroup.Back)}. The rest is as it was made.");
+        }
+        if (Theme.SoftButton(Ico.Eye, "See the groups##hbheld"))
+        {
+            _p.ViewWindow.Show();
+            _p.View.Mode = ViewMode.HairGroups; _p.View.Using = BodyView.Tool.Group;
+        }
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Opens the body view with each group in its own colour. Pull apart spreads them out, and the Groups\n" +
+                                                    "brush puts right anything that's in the wrong one (bangs that swing with a tail, for example).");
     }
 
     List<HairPartCheck>? _ownCheck; HairRig? _ownCheckRig; MdlFile? _ownCheckModel;
@@ -1960,6 +1995,13 @@ public sealed class MainWindow : Window
     {
         var warn = Theme.Peach;
         if (s.BoneBusy) ImGui.TextDisabled(b.Game ? "Reading the game's skeleton..." : "Working out the bones...");
+        else if (b.OnHeld && s.BoneNote.Length == 0 && s.BoneFiles is { HeldFor: not null })
+        {
+            if (s.LastBones is not { HeldShort.Length: > 0 } lb) return;
+            ImGui.TextDisabled("The hair is " + lb.HeldShort + (b.Tuned ? ", its movement changed (Movement tab)." : ". How it swings can be changed on the Movement tab."));
+            ImGui.TextDisabled(lb.EstOnly ? "Save adds only the EST edit to the hair's mod: the game loads that skeleton and its physics with this hairstyle."
+                                          : "Save adds the hair's own skeleton, its physics and the EST edit that loads them.");
+        }
         else if (b.Game && s.BoneNote.Length == 0 && s.BoneFiles is { GameSkel: > 0 } gf && s.WorkRig is { } gr)
         {
             var names = Est.Names(gf.Race);
@@ -2482,6 +2524,7 @@ public sealed class MainWindow : Window
         float inf = e.Inflate * 1000f;
         ImGui.SetNextItemWidth(300);
         if (ImGui.DragFloat("Puff out (mm)", ref inf, 0.05f, -20, 20, "%.2f")) { e.Inflate = inf / 1000f; changed = true; }
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("On the whole piece, this moves the clothes only: the skin in it stays where it is.");
         if (ImGui.IsItemHovered()) ImGui.SetTooltip("Pushes every point out along its surface (negative pulls in) - for clipping.");
         bool rw = e.Reweight;
         if (!s.IsHair && Theme.Check("Copy all weights from the body", ref rw)) { e.Reweight = rw; changed = true; }

@@ -730,6 +730,44 @@ public sealed class MdlFile
         }
     }
 
+    /// <summary>0.2.13: in a mesh's stream count, the bit that says its points hold 8 bones. Every 8-bone mesh in the game's
+    /// own layout has it (6 = 2 streams + this).</summary>
+    const byte EightBones = 4;
+
+    /// <summary>0.2.13: 8 bones to a point without the mark that says so. The game then misreads any point with an unused slot
+    /// before a used one: it's thrown far off and drags the skin along as a spike (patches through the sleeves, long thin
+    /// shadows). Tailor up to 0.2.12 left pieces like this when it widened them from 4.</summary>
+    public bool EightUnmarked(int mesh) => WeightSlots(mesh) == 8 && (Meshes[mesh].StreamCount & EightBones) == 0;
+
+    public bool AnyEightUnmarked
+    {
+        get
+        {
+            for (int mi = 0; mi < Meshes.Count; mi++) if (EightUnmarked(mi)) return true;
+            return false;
+        }
+    }
+
+    /// <summary>0.2.13: marks those meshes, and moves each point's used slots to the front (largest first). The bones and how
+    /// much each one pulls stay exactly as they were. True when there was something to put right.</summary>
+    public bool MarkEightBones()
+    {
+        bool any = false;
+        for (int mi = 0; mi < Meshes.Count; mi++)
+        {
+            if (!EightUnmarked(mi)) continue;
+            for (int v = 0; v < Meshes[mi].VertexCount; v++)
+            {
+                var ws = ReadWeights(mi, v);
+                if (ws.Count > 0) WriteWeights(mi, v, ws.OrderByDescending(x => x.w).ToList());
+            }
+            Meshes[mi].StreamCount |= EightBones;
+            any = true;
+        }
+        if (any) Dirty = true;
+        return any;
+    }
+
     /// <summary>Changes 4-weight vertices to 8 weights (DT's format) so a
     /// vertex can hold more bones. Rebuilds the vertex buffers; indices and
     /// everything else stay as they are. Returns false if the layout isn't one
@@ -849,6 +887,7 @@ public sealed class MdlFile
         }
         Data = data.ToArray();
         Dirty = true;
+        MarkEightBones();       // 0.2.13
         return true;
     }
 

@@ -33,6 +33,9 @@ public sealed class HairBoneSettings
     public bool Game;
     public int GameSkel;
     public bool OnGame => Game && GameSkel > 0;
+    /// <summary>0.2.15: on the game's side hair skeleton (HeldHair.Skel), long front hair held the way that skeleton is meant to be used.</summary>
+    public bool Held;
+    public bool OnHeld => Game && Held;
     public HairBoneSettings Clone() => (HairBoneSettings)MemberwiseClone();
     /// <summary>What changes where the bones go (the rest only changes the physics file).</summary>
     public string PlanKey => string.Create(CultureInfo.InvariantCulture, $"{Chains}|{Bones}|{StartCm:F2}|{Manual}") + (OnGame ? $"|g{GameSkel}" : "");
@@ -794,12 +797,15 @@ public sealed class HairBoneFiles
     /// <summary>0.1.29: from a game hairstyle's skeleton (its number; 0 = not) - loaded as it is (EstOnly), or as the hair's own
     /// copy of it with its movement changed.</summary>
     public int GameSkel;
+    /// <summary>0.2.15, held hair: this one is before its weights are made; this makes them for the bones a finished hair rides (HeldHair.Pick).</summary>
+    public Func<IReadOnlySet<string>, HairBoneFiles>? HeldFor;
+    public string HeldShort = "";
     /// <summary>0.1.29: only the physics file (the hair's own, its movement changed) - no skeleton, no EST edit.</summary>
     public bool PhybOnly;
     public List<string> Notes = new();
     public string Made = "";                       // what it was built from
     public int Bones;                              // new bones
-    public string BoneNoteShort => EstOnly ? $"on the game's hair skeleton h{Skel:D4} ({Bones} moving bones)"
+    public string BoneNoteShort => HeldShort.Length > 0 ? HeldShort : EstOnly ? $"on the game's hair skeleton h{Skel:D4} ({Bones} moving bones)"
                                  : PhybOnly ? $"its physics changed (skeleton h{Skel:D4})"
                                  : GameSkel > 0 ? $"on its own copy of the game's hair skeleton h{GameSkel:D4}, its movement changed"
                                  : $"{Bones} new hair bones in skeleton h{Skel:D4}";

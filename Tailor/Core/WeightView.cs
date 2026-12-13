@@ -11,7 +11,7 @@ using System.Threading;
 namespace Tailor.Core;
 
 public enum ViewSide { Front, Back, Left, Right }
-public enum ViewMode { BodyPhysics, Jiggle, VsSkin, Problems, Place, HairSway }
+public enum ViewMode { BodyPhysics, Jiggle, VsSkin, Problems, Place, HairSway, HairGroups }
 
 /// <summary>Where the picture is seen from (0.1.17, the pop-out view you can turn): turned round the body (Yaw, degrees: 0 = the
 /// front, 90 = your left side, 180 = the back, -90 = your right), from above or below (Pitch, degrees, + = above), how close
@@ -85,6 +85,30 @@ public sealed class PieceView
     public float[] Jump = Array.Empty<float>();       // biggest jiggle difference to a neighbouring point
     public float[] WrongSide = Array.Empty<float>();  // share on left bones of a point on the right, or the reverse
     public float[] Sway = Array.Empty<float>();       // hair: share on hair bones (j_kami / j_ex_h) - 0.1.17
+    /// <summary>0.2.15: what each point's piece of hair does when it's held (null: not held), and how far it's drawn pulled apart.</summary>
+    public HairGroup[]? Group;
+    public Vector3[]? Apart;
+    /// <summary>Takes the held hair's groups from the edit; apart: draws the front hair out to its sides and the back hair up.</summary>
+    public void SetGroups(Dictionary<int, (HairGroup[] group, sbyte[] side)> groups, bool apart)
+    {
+        if (groups.Count == 0) return;
+        Group = new HairGroup[P.Count];
+        if (apart) Apart = new Vector3[P.Count];
+        for (int i = 0; i < P.Count; i++)
+        {
+            var (part, v) = Where[i];
+            if (!groups.TryGetValue(part, out var g) || v >= g.group.Length) continue;
+            Group[i] = g.group[v];
+            if (Apart == null) continue;
+            Apart[i] = g.group[v] switch
+            {
+                HairGroup.Front => new Vector3(g.side[v] * 0.16f, 0f, 0.06f),
+                HairGroup.Back => new Vector3(0f, 0.32f, -0.06f),
+                _ => Vector3.Zero,
+            };
+            P[i] += Apart[i];
+        }
+    }
     /// <summary>A point's share on some bones (0..1) - 0.1.19: the picked lock's.</summary>
     public float ShareOn(int i, IReadOnlySet<string> bones)
     {
@@ -312,6 +336,11 @@ public static class WeightView
             return (W2 / 2f + Vector3.Dot(q, right) * scale, H2 / 2f - Vector3.Dot(q, up) * scale, Vector3.Dot(p, viewDir));
         }
 
+        static Vector3 GroupColour(HairGroup g) => g switch
+        {
+            HairGroup.Front => new Vector3(1f, 0.55f, 0.72f), HairGroup.Back => new Vector3(0.45f, 0.70f, 1f),
+            HairGroup.Head => new Vector3(1f, 0.82f, 0.3f), _ => new Vector3(0.80f, 0.80f, 0.84f),
+        };
         bool dimBody = piece != null && mode != ViewMode.BodyPhysics;
         Vector3 BodyColour(int i)
         {
@@ -334,6 +363,7 @@ public static class WeightView
                 case ViewMode.Place:
                     return piece!.Where[i].part == selected ? new Vector3(1f, 0.82f, 0.3f) : new Vector3(0.70f, 0.76f, 0.88f);
                 case ViewMode.HairSway: return Heat(swayOn != null ? piece!.ShareOn(i, swayOn) : piece!.Sway[i]);   // 0.1.19: one lock's bones
+                case ViewMode.HairGroups: return GroupColour(piece!.Group?[i] ?? HairGroup.AsMade);
                 default: return new Vector3(0.62f, 0.62f, 0.68f);
             }
         }
