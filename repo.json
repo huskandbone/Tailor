@@ -3,7 +3,7 @@
     "Author": "Husk & Bone",
     "Name": "Tailor",
     "InternalName": "Tailor",
-    "AssemblyVersion": "0.2.19.0",
+    "AssemblyVersion": "0.2.20.0",
     "Description": "Pick a piece you're wearing (from a Penumbra mod) and change it live on your character, then save it into the mod - the old file is backed up first and can be put back. Clothes: add YAS jiggle with sliders (per area and per part), choose how the cloth fits (As made, Tight, Soft), refit tops and bottoms to another body shape, move / turn / size / puff out any part, and fix clipping with brushes. Accessories: make piercings and earrings follow your face or ears, and add pieces from other mods to one. Hair: give hair with no bones a game hairstyle's skeleton and physics (or bones of its own), change how it moves, keep it off your body, pick what hides under hats, and make a hairstyle for another race. Hats: move and size them, flip the game's hat switches, grow a hat to fit your hair or tuck your hair under it. Pieces can be opened from any installed mod, on or off. Size: see which of your mods make you heavy for other players to download and draw, and make their textures lighter (backed up, and can be put back).",
     "ApplicableVersion": "any",
     "RepoUrl": "https://github.com/huskandbone/Tailor",
@@ -24,7 +24,7 @@
     "DownloadLinkInstall": "https://github.com/huskandbone/Tailor/releases/latest/download/latest.zip",
     "DownloadLinkUpdate": "https://github.com/huskandbone/Tailor/releases/latest/download/latest.zip",
     "DownloadLinkTesting": "https://github.com/huskandbone/Tailor/releases/latest/download/latest.zip",
-    "LastUpdate": 1797121972,
-    "Changelog": "Everything new since 0.2.12:\n\n- **Long hair that moves well:** tick Add hair bones (Hair / Hats > Bones) and pick Held. Long hair swings as one piece, front\n  and back, and keeps off your body instead of sinking into it. Every race. Twintails and ponytails too.\n- **Hair groups:** the body view shows which hair is held in front and behind. Pull apart spreads the groups out, and the\n  Groups brush moves a strand to another group, or keeps it as it was made.\n- **Fixed:** adding YAS to some tops could leave bits of skin showing through your clothes, and long thin shadows. For a piece\n  you already saved, open it and press Save into mod.\n- **Softer clipping brushes:** Fix clipping fades out at its edges and catches skin in the middle of big triangles. Pull out\n  pulls cloth straight away from the skin. New: Smooth shape, for lumps and dents, and Mirror left/right.\n- Brushes and Puff out only move the clothes. The skin in a piece stays where it is."
+    "LastUpdate": 1797122333,
+    "Changelog": "- The brushes are on the Edits tab now, with Fix clipping first. Pick one and the body view opens, ready to use it.\n- The body view shows the piece as soon as you open it (it showed only your body until you changed something). On the Edits tab\n  the piece is drawn plain, with the part you picked in yellow."
   }
 ]
