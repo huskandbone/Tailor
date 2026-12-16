@@ -91,9 +91,9 @@ public sealed class ModOptions
     /// <summary>The mod keeps everything in meta.json (mod format 4 and later).</summary>
     public bool OneFile { get; private set; }
 
-    static (JsonNode? node, bool bom) ReadJson(string path)
+    static (JsonNode? node, bool bom) ReadJson(string path) => ReadJson(File.ReadAllBytes(path));
+    static (JsonNode? node, bool bom) ReadJson(byte[] raw)
     {
-        var raw = File.ReadAllBytes(path);
         bool bom = raw.Length >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF;
         return (JsonNode.Parse(Encoding.UTF8.GetString(raw, bom ? 3 : 0, raw.Length - (bom ? 3 : 0))), bom);
     }
@@ -109,13 +109,16 @@ public sealed class ModOptions
         catch { return false; }
     }
 
-    public ModOptions(string modRoot)
+    /// <param name="instead">0.2.21: option files as they were at some time (from a backup; null: not there), read in place of
+    /// the ones on disk.</param>
+    public ModOptions(string modRoot, IReadOnlyDictionary<string, byte[]?>? instead = null)
     {
         Root = modRoot;
-        var metaPath = Path.Combine(modRoot, MetaFile);
-        if (File.Exists(metaPath))
+        byte[]? Raw(string name) => instead != null && instead.TryGetValue(name, out var old) ? old
+            : File.Exists(Path.Combine(modRoot, name)) ? File.ReadAllBytes(Path.Combine(modRoot, name)) : null;
+        if (Raw(MetaFile) is { } meta)
         {
-            var (mn, mbom) = ReadJson(metaPath);
+            var (mn, mbom) = ReadJson(meta);
             if (mn is JsonObject mo && mo["FileVersion"] is JsonValue fv && fv.TryGetValue<int>(out var ver) && ver >= 4)
             {
                 OneFile = true; Files[MetaFile] = mo; _bom[MetaFile] = mbom;
@@ -123,11 +126,14 @@ public sealed class ModOptions
             }
         }
         var names = new List<string>();
-        if (File.Exists(Path.Combine(modRoot, DefaultFile))) names.Add(DefaultFile);
-        names.AddRange(Directory.EnumerateFiles(modRoot, "group_*.json").Select(f => Path.GetFileName(f)!).OrderBy(n => n, StringComparer.OrdinalIgnoreCase));
+        names.Add(DefaultFile);
+        names.AddRange(Directory.EnumerateFiles(modRoot, "group_*.json").Select(f => Path.GetFileName(f)!)
+            .Concat(instead?.Keys.Where(k => k.StartsWith("group_", StringComparison.OrdinalIgnoreCase)) ?? Array.Empty<string>())
+            .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(n => n, StringComparer.OrdinalIgnoreCase));
         foreach (var n in names)
         {
-            var (node, bom) = ReadJson(Path.Combine(modRoot, n));
+            if (Raw(n) is not { } raw) continue;
+            var (node, bom) = ReadJson(raw);
             if (node is JsonObject) { Files[n] = node; _bom[n] = bom; }
         }
     }

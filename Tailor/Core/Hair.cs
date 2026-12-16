@@ -163,6 +163,24 @@ public sealed class HairRig
         return r;
     }
 
+    /// <summary>0.2.21: this rig with the hair's own bones as they were before Tailor's (bones: that skeleton's, at rest on your
+    /// head; none: the hair loaded no skeleton).</summary>
+    public HairRig WithOwn(IReadOnlyList<GameHairBone> bones, int skel, string path)
+    {
+        var r = new HairRig { ToRig = ToRig, KaoRest = KaoRest, KaoKnown = KaoKnown, Race = Race, HairSkel = skel > 0 ? skel : -1, HairSkelPath = skel > 0 ? path : "", BodySim = BodySim };
+        foreach (var (k, b) in Bones) if (!k.StartsWith("j_ex_h", StringComparison.Ordinal)) r.Bones[k] = b;
+        foreach (var n in All) if (!n.StartsWith("j_ex_h", StringComparison.Ordinal)) r.All.Add(n);
+        foreach (var (k, m) in BodyRest) r.BodyRest[k] = m;
+        foreach (var gb in bones)
+        {
+            if (!gb.Name.StartsWith("j_ex_h", StringComparison.Ordinal)) continue;
+            r.Bones[gb.Name] = new Bone { Name = gb.Name, Parent = gb.Parent, Head = gb.Rest.Translation };
+            r.All.Add(gb.Name);
+        }
+        r.ExSet = r.Bones.Keys.Select(ExParts).Where(x => x != null).GroupBy(x => x!.Value.num).OrderByDescending(g => g.Count()).FirstOrDefault()?.Key ?? "";
+        return r;
+    }
+
     /// <summary>This rig with the planned bones added (they move; fresh weights go on them alone). Bones Tailor added to
     /// the hair before (already on you) give way to the new plan.</summary>
     public HairRig With(HairBonePlan plan)

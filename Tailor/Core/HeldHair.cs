@@ -397,6 +397,7 @@ public sealed class HeldHair
             var other = HkSkeleton.Bones(HkTagFile.Read(SklbFile.Read(s.Sklb).Havok));
             foreach (var b in other.Where(b => s.Takes(b.Name)))
             {
+                if (bones.Any(x => x.Name == b.Name)) throw new InvalidDataException($"{b.Name} is in the skeleton already");
                 string parent = b.Parent >= 0 ? other[b.Parent].Name : "";
                 int pi = bones.FindIndex(x => x.Name == parent);
                 if (pi < 0) throw new InvalidDataException($"{b.Name} (hair skeleton h{s.Skel:D4}) has nothing to hang on");

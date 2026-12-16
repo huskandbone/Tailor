@@ -817,10 +817,20 @@ public static class HairBoneSave
 {
     static string Norm(string p) => p.Replace('\\', '/').TrimStart('/');
 
-    /// <summary>Every file to write (paths inside the mod folder): the skeleton, the physics, the option files changed.</summary>
-    public static Dictionary<string, byte[]> Files(string modRoot, string hairRel, HairBoneFiles f, out string note)
+    /// <summary>Every file to write (paths inside the mod folder): the skeleton, the physics, the option files changed.
+    /// was (0.2.21): the mod before Tailor's bones - what earlier saves put in comes out first, so new bones replace them;
+    /// f null: they only come out.</summary>
+    public static Dictionary<string, byte[]> Files(string modRoot, string hairRel, HairBoneFiles? f, out string note, HairWas? was = null, string race = "", int set = 0)
     {
         var opts = new ModOptions(modRoot);
+        var back = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+        var undone = was?.Undo(opts, race, set, back) ?? new HashSet<string>();
+        if (f == null)
+        {
+            foreach (var file in undone) back[file] = opts.Bytes(file);
+            note = "without Tailor's bones";
+            return back;
+        }
         var cs = opts.AllProviding(hairRel);
         if (cs.Count == 0) cs = new List<ModOptions.Container> { opts.Default()! };
         // beside the hair: the part of its path before "chara/" (an option's folder), else its folder
@@ -836,12 +846,12 @@ public static class HairBoneSave
                             return Norm(r);   // the mod already has one: it's replaced
             return prefix + gamePath;
         }
-        var changed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var changed = new HashSet<string>(undone, StringComparer.OrdinalIgnoreCase);
         if (f.EstOnly)
         {
             // 0.1.25, a game hairstyle's skeleton: the EST edit that loads it is all
             foreach (var c in cs) changed.Add(opts.SetHairEst(c, f.Race, f.HairSet, f.Skel));
-            var only = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+            var only = new Dictionary<string, byte[]>(back, StringComparer.OrdinalIgnoreCase);
             foreach (var file in changed) only[file] = opts.Bytes(file);
             note = f.BoneNoteShort + $", loaded for hairstyle {f.HairSet} by an EST edit in {string.Join(", ", cs.Select(c => c.Name))}";
             return only;
@@ -853,7 +863,7 @@ public static class HairBoneSave
             changed.Add(opts.SetFile(c, f.PhybPath, phRel));
             if (f.NeedsEst && !f.PhybOnly) changed.Add(opts.SetHairEst(c, f.Race, f.HairSet, f.Skel));
         }
-        var res = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase) { [phRel] = f.Phyb };
+        var res = new Dictionary<string, byte[]>(back, StringComparer.OrdinalIgnoreCase) { [phRel] = f.Phyb };
         if (!f.PhybOnly) res[skRel] = f.Sklb;
         foreach (var file in changed) res[file] = opts.Bytes(file);
         note = f.BoneNoteShort + (f.NeedsEst ? $", loaded for hairstyle {f.HairSet} by an EST edit" : "") + $" in {string.Join(", ", cs.Select(c => c.Name))}";

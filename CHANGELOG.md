@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.21
+
+- Hair bones are remembered. Open a hair you gave bones to and they're back as you left them (the way you placed them, every
+  slider, your brush work), ready to change. Saving replaces them: a second Add hair bones no longer adds a second set, posed
+  locks no longer bend the hair twice, and Movement no longer changes physics that were already changed.
+- Untick Add hair bones and save to take Tailor's bones off a hair: it goes back to the skeleton it had before.
+- Hair given bones by an older Tailor: tick Add hair bones and it starts again from the hair without them.
+
 ## 0.2.20
 
 - The brushes are on the Edits tab now, with Fix clipping first. Pick one and the body view opens, ready to use it.

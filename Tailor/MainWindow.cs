@@ -969,7 +969,7 @@ public sealed class MainWindow : Window
             Theme.IconText(Ico.Needle, $"Write this into {item.ModName}?", null, Theme.Cream);
             ImGui.TextDisabled(item.RelPath);
             ImGui.Text("The file as it is now is backed up first - the Backups tab puts it back.");
-            if (!s.Edit.Any && !(s.IsHair && s.BonesOn))
+            if (s.AsSaved || (!s.Edit.Any && s.Was == null && !(s.IsHair && s.BonesOn)))
                 Theme.Wrapped(s.NeedsRepair ? s.RepairNote
                                             : "(You haven't changed anything yet - it would save the piece as it is.)", Theme.Peach);
             ImGui.Spacing();
@@ -1485,7 +1485,7 @@ public sealed class MainWindow : Window
         if (Theme.Check("Add hair bones##hbon", ref on))
         {
             if (on) { s.StartBones(); ShowBones(); }
-            else { s.BonesOn = false; s.Placing = false; s.UpdateBones(); }
+            else s.StopBones();
         }
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip("For hair with no bones or physics of its own (it sits still like a helmet).\n" +
@@ -1495,9 +1495,20 @@ public sealed class MainWindow : Window
                              "Either way the hair's weights are made fresh on the bones. The live preview shows it; Save puts it all in the\n" +
                              "hair's mod (every file backed up - Backups tab puts it back).");
         ImGui.SameLine();
-        if (!on) { ImGui.TextDisabled("- for hair with no bones or physics"); return; }
+        if (!on)
+        {
+            ImGui.TextDisabled("- for hair with no bones or physics");
+            if (s.OldBones is { } ob)
+                Theme.Wrapped($"Tailor gave this hair bones on {ob.When:d MMM}, before it kept the settings. Tick to set them again: it starts from the hair without them, so nothing doubles up. " +
+                              (ob.Was.Model != null ? "Brush work on the hair since then has to be done again." : "Your other changes to the hair stay."), Theme.Muted);
+            else if (s.Was != null && !s.AsSaved)
+                Theme.Wrapped("Save takes Tailor's bones off this hair: it goes back to what it had before.", Theme.Peach);
+            return;
+        }
         if (ImGui.SmallButton("See them in the body view##hbview")) ShowBones();
         if (ImGui.IsItemHovered()) ImGui.SetTooltip("Opens the body view on Hair: sway, with the bones drawn over the hair.");
+        if (s.BonesFrom is { } from)
+            Theme.IconText(Ico.Check, $"The bones you gave this hair on {from:d MMM}, as you left them. Saving changes replaces them.", Theme.Mint, Theme.Cream);
         var b = s.Bones;
         bool changed = false;
         // sliders work the bones out again once let go (not on every step of a drag)

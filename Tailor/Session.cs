@@ -45,7 +45,7 @@ public sealed class Session : IDisposable
     /// <summary>0.2.2: when the last edit was made (for "not saved yet" when you change clothes).</summary>
     public DateTime? EditedAt;
     /// <summary>0.2.2: edits that aren't in the mod yet.</summary>
-    public bool Unsaved => Item != null && Edit.Any && (SavedAt == null || (EditedAt ?? DateTime.MinValue) > SavedAt);
+    public bool Unsaved => Item != null && (Edit.Any || Was != null) && !AsSaved && (SavedAt == null || (EditedAt ?? DateTime.MinValue) > SavedAt);
     public DateTime OpenedAt;
     public bool Busy => _task != null && !_task.IsCompleted;
     /// <summary>Your other body pieces (as they are in their mods), for matching weights where they meet this one.</summary>
@@ -65,6 +65,16 @@ public sealed class Session : IDisposable
     /// hairstyle (with the EST edit that loads them). Saved into the mod with the hair.</summary>
     public bool BonesOn;
     public HairBoneSettings Bones = new();
+    /// <summary>0.2.21: the hair's mod before Tailor's bones, once it has been given some: edits start from it, and Save replaces
+    /// the bones. AsSaved: the settings are the ones it was saved with.</summary>
+    public HairWas? Was;
+    public bool AsSaved;
+    string? _savedState;
+    /// <summary>Bones from 0.2.20 or older, which kept no settings (used once Add hair bones is ticked).</summary>
+    public HairMemory? OldBones;
+    public DateTime? BonesFrom;
+    HairSource? _keepSource;
+    int _wasSkel = -1;                                // the skeleton the hair loaded before Tailor's bones (0: none; -1: not known)
     public const string FindingNote = "Finding the game hairstyle whose bones fit this hair best...";
     public HairBonePlan? BonePlan;
     public HairBoneFiles? BoneFiles;
@@ -209,7 +219,17 @@ public sealed class Session : IDisposable
     /// before, if any; else a game hairstyle's skeleton and physics as they are (the best match for this hair), weights by height.</summary>
     public void StartBones()
     {
-        BonesOn = true; Placing = false; KeepHairWeights = false;
+        BonesOn = true; Placing = false; KeepHairWeights = false; _keepSource = null;
+        if (OldBones is { } old && UseOldBones(true))
+        {
+            // the same kind of bones as it has, from the hair without them
+            if (old.Held) UseHeld();
+            else if (old.GameSkel > 0) { UseGameBest(); Bones.GameSkel = old.GameSkel; GameSkelAuto = false; }
+            else if (old.OwnBones) { Bones.Game = false; Bones.Held = false; Bones.Manual = Locks.Count > 0; }
+            else UseGameBest();
+            ReadRig();
+            return;
+        }
         if (Locks.Count > 0) { Bones.Manual = true; Bones.Game = false; Bones.Held = false; }
         else if (Model != null && Rig != null && HeldHair.Suits(Hair.RigPoints(Model, Rig), Rig)) UseHeld();
         else UseGameBest();
@@ -295,6 +315,7 @@ public sealed class Session : IDisposable
         Seams = null;
         OtherSkin = null; OtherSkinLabel = "";
         Rig = null; RigNote = ""; RigBusy = false; HairCheckAsOpened = null;
+        Was = null; AsSaved = false; _savedState = null; OldBones = null; BonesFrom = null; _keepSource = null; _wasSkel = -1;
         BonesOn = false; BonePlan = null; BoneFiles = null; BoneNote = ""; BoneBusy = false; _boneTpl = null; _boneTplFor = ""; _boneWant = "";
         _gameBones = null;
         GameFits = null; _gameFitsRig = null; GameFitsBusy = false; GameSkelAuto = true; KeepHairWeights = false;
@@ -327,7 +348,7 @@ public sealed class Session : IDisposable
             // no seam matching of any kind (0.1.14)
             LoadOtherSkin(item);
             LoadSizes(item);
-            if (item.SlotName == "Hair") ReadRig();
+            if (item.SlotName == "Hair") FindBones(item);
             if (item.SlotName == "Head") LoadHatHair(item);
         }
         catch (Exception e)
@@ -347,6 +368,104 @@ public sealed class Session : IDisposable
         MergeFrom = null; MergeFiles.Clear(); MergedLabels.Clear(); _mergePreview.Clear(); _beforeMerge = null; MergeNote = "";
     }
 
+    // ------------------------------------------------------------------ 0.2.21: bones Tailor gave this hair before
+    /// <summary>Looks (in the background) for what Tailor saved with this hair: opens with those bones and settings, from the
+    /// hair as it was before them. Then reads your hair bones.</summary>
+    void FindBones(WornModel item)
+    {
+        var disk = Original;
+        string modRoot = Path.Combine(_p.Penumbra.ModDirectory(), item.ModDir);
+        RigBusy = true; RigNote = "Looking for the bones Tailor gave this hair...";
+        Task.Run(() =>
+        {
+            HairMemory? found = null; MdlFile? model = null;
+            try
+            {
+                found = HairMemory.Find(_p.Backups, modRoot, item.ModDir, item.RelPath, disk);
+                if (found?.Saved != null) model = MdlFile.Read(found.Was.Model!);
+            }
+            catch (Exception e) { found = null; Plugin.Log.Warning(e, "Tailor: couldn't read what was saved with this hair"); }
+            _p.Framework.RunOnFrameworkThread(() =>
+            {
+                if (Item != item) return;
+                RigBusy = false; RigNote = "";
+                if (found?.Saved is { } s && model != null && !Edit.Any)
+                {
+                    StartFrom(found.Was, found.Was.Model!, model);
+                    var yas = Edit.Yas;
+                    Edit = s.Edit; Edit.Slot = item.SlotName;
+                    if (!Edit.Yas.Enabled) Edit.Yas = yas;
+                    Bones = s.Bones; BonesOn = s.On; KeepHairWeights = s.KeepWeights; GameSkelAuto = false;
+                    if (Bones.Manual) Locks = s.Locks.Select(HairLock.FromSave).Where(l => l.Points.Count >= 2).ToList();
+                    BonesFrom = found.When;
+                    _keepSource = Edit.Whole.Source;
+                    _repairSaved = true;
+                    _savedState = State(); AsSaved = true;
+                }
+                else if (found is { Saved: null }) OldBones = found;
+                ReadRig();
+            });
+        });
+    }
+
+    /// <summary>The edits start from these bytes (was: the mod they belong to; null: as it is on disk).</summary>
+    void StartFrom(HairWas? was, byte[] bytes, MdlFile model)
+    {
+        Was = was; Original = bytes; Model = model;
+        _src.Clear(); _cache.Clear(); _boneTpl = null; _boneTplFor = ""; _boneWant = ""; _wasSkel = -1;
+        GameFits = null; _gameFitsRig = null; HairCheckAsOpened = null; Rig = null;
+    }
+
+    SavedHair Saveable(EditSettings e) => new()
+    {
+        On = BonesOn, KeepWeights = KeepHairWeights, Edit = e, Bones = Bones.Clone(), Locks = Bones.Manual ? Locks.Select(l => l.ToSave()).ToList() : new(),
+    };
+    string State() => Saveable(Edit).ToJson();
+
+    /// <summary>Bones from an older Tailor: starts from the hair as it was before them (on), or as it is in the mod (off).</summary>
+    bool UseOldBones(bool on)
+    {
+        if (OldBones is not { } old || Item is not { } item || on == (Was != null)) return false;
+        try
+        {
+            var bytes = on && old.Was.Model != null ? old.Was.Model : File.ReadAllBytes(item.FullPath);
+            if (!on && BackupStore.Sha(bytes) != DiskSha) return false;
+            StartFrom(on ? old.Was : null, bytes, MdlFile.Read(bytes));
+            return true;
+        }
+        catch (Exception e) { Plugin.Log.Warning(e, "Tailor: couldn't go back to the hair before its bones"); return false; }
+    }
+
+    /// <summary>Add hair bones unticked: none (Save takes off the ones Tailor gave it before).</summary>
+    public void StopBones()
+    {
+        BonesOn = false; Placing = false;
+        if (UseOldBones(false)) { if (Edit.Whole.Source == HairSource.Held) Edit.Whole.Source = HairSource.Own; BonePlan = null; BoneFiles = null; ReadRig(); }
+        else
+        {
+            if (Was != null && Edit.Whole.Source == HairSource.Fresh) Edit.Whole.Source = HairSource.Own;
+            UpdateBones();
+        }
+    }
+
+    /// <summary>Game thread: the file on disk a game path comes from - never Tailor's own preview copies, and with bones from
+    /// before, the mod's files as they were without them. "": the game's own.</summary>
+    string FileNow(string gamePath)
+    {
+        if (gamePath.Length == 0) return "";
+        string f = _p.Penumbra.ResolvePlayer(gamePath);
+        if (f.Length == 0 || Item == null) return f;
+        try
+        {
+            string full = Path.GetFullPath(f), modRoot = Path.GetFullPath(Path.Combine(_p.Penumbra.ModDirectory(), Item.ModDir));
+            bool preview = full.StartsWith(Path.GetFullPath(_previewDir), StringComparison.OrdinalIgnoreCase);
+            bool inMod = full.StartsWith(modRoot.TrimEnd('\\', '/') + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+            if (!preview && (Was == null || !inMod)) return f;
+            return (Was ?? HairWas.AsIs(modRoot)).FileFor(gamePath);
+        }
+        catch { return ""; }
+    }
+
     /// <summary>Game thread: your hair bones from the game, then (in the background) the hair's physics - which of them move -
     /// and what each part of the hair rides.</summary>
     public void ReadRig()
@@ -360,8 +479,26 @@ public sealed class Session : IDisposable
             : Plugin.Objects.LocalPlayer is { } me ? Plugin.RaceCode(me.Customize, out _) : "";
         if (item.Race.Length > 0 && charRace.Length > 0 && item.Race != charRace) rig.ToRig = _p.Donors.Bender(item.Race, charRace);
         if (rig.Race.Length == 0) rig.Race = charRace;
+        // with bones from before (or the preview's) on your character: the hair's own bones as they were without them
+        int hairSet = Est.HairSetOf(item.GamePaths);
+        bool worn = hairSet > 0 && Est.HairSetOf(_wearing.Where(w => w.SlotName == "Hair").SelectMany(w => w.GamePaths)) == hairSet;
+        bool redo = worn && rig.Race.Length > 0 && rig.KaoKnown && (Was != null || (BonesOn && Rig != null));
+        string wasSk = "", wasSkFile = "";
+        if (redo)
+        {
+            if (Was == null) _wasSkel = Math.Max(0, Rig!.HairSkel);
+            else if (Was.Options.HairEst(rig.Race, hairSet) is { } own) _wasSkel = Math.Max(0, own);
+            else
+            {
+                _wasSkel = 0;
+                try { if (Plugin.Data.GetFile(Est.HairPath)?.Data is { } est && Est.Read(est).TryGetValue((hairSet, int.Parse(rig.Race.Substring(1))), out int gs)) _wasSkel = gs; } catch { }
+            }
+            skels = new List<string>();
+            if (_wasSkel > 0) { wasSk = Est.SkeletonPath(rig.Race, _wasSkel); skels.Add(wasSk); wasSkFile = FileNow(wasSk); }
+        }
+        int wasSkel = _wasSkel;
         // the hair's physics files, as Penumbra gives them to you (game thread), read below
-        var phys = HairRigReader.PhysicsPaths(skels).Select(gp => (gp, file: _p.Penumbra.ResolvePlayer(gp))).ToList();
+        var phys = HairRigReader.PhysicsPaths(skels).Select(gp => (gp, file: redo ? FileNow(gp) : _p.Penumbra.ResolvePlayer(gp))).ToList();
         var bodySim = _p.Physics.Info.Loaded ? _p.Physics.Info.Simulated : null;
         var model = Model;
         RigBusy = true;
@@ -369,6 +506,13 @@ public sealed class Session : IDisposable
         Task.Run(() =>
         {
             HashSet<string>? sim = null;
+            if (redo)
+            {
+                var own = new List<GameHairBone>();
+                try { if (wasSkel > 0 && ReadGameFile(wasSkFile, wasSk) is { } sk) own = GameHairSkeleton.Read(sk, rig.KaoRest, null); }
+                catch (Exception e) { Plugin.Log.Warning(e, "Tailor: couldn't read the hair's own skeleton"); }
+                rig = rig.WithOwn(own, own.Count > 0 ? wasSkel : 0, wasSk);
+            }
             var files = new List<string>();
             foreach (var (gp, file) in phys)
             {
@@ -394,7 +538,7 @@ public sealed class Session : IDisposable
                 if (Item != item) return;
                 Rig = rig; RigBusy = false; HairCheckAsOpened = check;
                 RigNote = note.Length > 0 ? note : "";
-                if (BonesOn) { _boneWant = ""; UpdateBones(); }
+                if (BonesOn || Bones.Tuned) { _boneWant = ""; UpdateBones(); }
                 Changed();
             });
         });
@@ -450,7 +594,7 @@ public sealed class Session : IDisposable
         var tplCached = _boneTplFor == tplFor ? _boneTpl : null;
         // Penumbra says which files the hair's skeleton and physics come from now (game thread)
         string ownPath = own ? rig.HairSkelPath : "", ownPhyPath = own ? Est.PhysicsPath(rig.Race, rig.HairSkel) : "";
-        string ownFile = own ? _p.Penumbra.ResolvePlayer(ownPath) : "", ownPhyFile = own ? _p.Penumbra.ResolvePlayer(ownPhyPath) : "";
+        string ownFile = own ? FileNow(ownPath) : "", ownPhyFile = own ? FileNow(ownPhyPath) : "";
         int ownSkel = own ? rig.HairSkel : -1;
         bool gameEst = true;
         if (!own)
@@ -458,16 +602,15 @@ public sealed class Session : IDisposable
             // a hair you aren't wearing: the skeleton its own mod gives the hairstyle, if it gives one
             try
             {
-                string modRoot = Path.Combine(_p.Penumbra.ModDirectory(), item.ModDir);
-                var mo = new ModOptions(modRoot);
-                if (mo.HairEst(rig.Race, set) is { } me)
+                var mo = Was ?? HairWas.AsIs(Path.Combine(_p.Penumbra.ModDirectory(), item.ModDir));
+                if (mo.Options.HairEst(rig.Race, set) is { } me)
                 {
                     gameEst = false;
                     if (me > 0)
                     {
                         ownSkel = me; ownPath = Est.SkeletonPath(rig.Race, me); ownPhyPath = Est.PhysicsPath(rig.Race, me);
-                        ownFile = mo.FileFor(ownPath) is { } r1 ? Path.Combine(modRoot, r1) : "";
-                        ownPhyFile = mo.FileFor(ownPhyPath) is { } r2 ? Path.Combine(modRoot, r2) : "";
+                        ownFile = mo.FileFor(ownPath);
+                        ownPhyFile = mo.FileFor(ownPhyPath);
                     }
                 }
             }
@@ -476,7 +619,7 @@ public sealed class Session : IDisposable
         // 0.1.27: physics like a game hairstyle's - its files as Penumbra gives them (game thread)
         int like = settings.Like;
         string likeSkPath = like > 0 ? Est.SkeletonPath(rig.Race, like) : "", likePhPath = like > 0 ? Est.PhysicsPath(rig.Race, like) : "";
-        string likeSkFile = like > 0 ? _p.Penumbra.ResolvePlayer(likeSkPath) : "", likePhFile = like > 0 ? _p.Penumbra.ResolvePlayer(likePhPath) : "";
+        string likeSkFile = like > 0 ? FileNow(likeSkPath) : "", likePhFile = like > 0 ? FileNow(likePhPath) : "";
         var kaoRest = rig.KaoRest;
         var bodyHeads = rig.Bones.Values.ToDictionary(b => b.Name, b => b.Head, StringComparer.Ordinal);
         var chest = settings.Chest ? ChestShapes() : null;
@@ -517,7 +660,7 @@ public sealed class Session : IDisposable
                 BonePlan = plan; BoneFiles = files; _gameBones = null;
                 BoneNote = err.Length > 0 ? "Couldn't make the bones: " + err : plan != null && plan.Chains.Count == 0 ? plan.Note : "";
                 // the hair goes on its new bones: made fresh (stiff at each lock's root, freer down it)
-                if (files != null && Edit.Whole.Source != HairSource.Fresh) Edit.Whole.Source = HairSource.Fresh;
+                if (files != null) { Edit.Whole.Source = _keepSource ?? HairSource.Fresh; _keepSource = null; }      // opened again: the weights it was saved with
                 Changed();
             });
         });
@@ -663,7 +806,8 @@ public sealed class Session : IDisposable
                 BoneBusy = false;
                 BonePlan = null; BoneFiles = files; _gameBones = bones;
                 BoneNote = err.Length > 0 ? "Couldn't use that skeleton: " + err : "";
-                if (files != null && !KeepHairWeights) Edit.Whole.Source = settings.Held ? HairSource.Held : HairSource.Fresh;
+                if (files != null && !KeepHairWeights) Edit.Whole.Source = _keepSource ?? (settings.Held ? HairSource.Held : HairSource.Fresh);
+                if (files != null) _keepSource = null;
                 Changed();
             });
         });
@@ -801,9 +945,7 @@ public sealed class Session : IDisposable
     string SrcFile(string gamePath)
     {
         if (gamePath.Length == 0 || _src.ContainsKey(gamePath)) return "";
-        string f = _p.Penumbra.ResolvePlayer(gamePath);
-        try { if (f.Length > 0 && Path.GetFullPath(f).StartsWith(Path.GetFullPath(_previewDir), StringComparison.OrdinalIgnoreCase)) return ""; } catch { return ""; }
-        return f;
+        return FileNow(gamePath);
     }
 
     /// <summary>Any thread: a skeleton or physics file as it was when this piece first needed it (kept until the piece closes).</summary>
@@ -861,7 +1003,7 @@ public sealed class Session : IDisposable
         var item = Item; var rig = Rig;
         if (item == null || rig == null || AutoBusy || !rig.KaoKnown || skel <= 0) return;
         string skPath = Est.SkeletonPath(rig.Race, skel), phPath = Est.PhysicsPath(rig.Race, skel);
-        string skFile = _p.Penumbra.ResolvePlayer(skPath), phFile = _p.Penumbra.ResolvePlayer(phPath);
+        string skFile = FileNow(skPath), phFile = FileNow(phPath);
         var kao = rig.KaoRest;
         var heads = rig.Bones.Values.ToDictionary(b => b.Name, b => b.Head, StringComparer.Ordinal);
         AutoBusy = true;
@@ -1470,6 +1612,7 @@ public sealed class Session : IDisposable
     {
         _changedAt = DateTime.UtcNow;
         EditedAt = _changedAt;
+        AsSaved = _savedState != null && State() == _savedState;
         var c = _p.Config;
         c.FadeStartCm = Edit.Yas.FadeStart * 100; c.FadeEndCm = Edit.Yas.FadeEnd * 100; c.Allow8 = Edit.Yas.Allow8;
         c.MasterJiggle = Edit.Yas.Master;
@@ -1501,6 +1644,12 @@ public sealed class Session : IDisposable
         var bones = IsHair ? ActiveBones : null;
         if (IsHair && (BonesOn || Bones.Tuned) && BoneBusy) { Status = "Working out the hair's bones and physics..."; _changedAt = DateTime.UtcNow; return; }
         if (!ReferenceEquals(body, _cacheBody)) { _cache.Clear(); _cacheBody = body; }
+        // bones from before are in the mod: where new ones don't stand in for them, the preview shows the hair's own again
+        bool asSaved = AsSaved;
+        int hairSet = IsHair ? Est.HairSetOf(item.GamePaths) : -1;
+        int ownSkel = Was != null && Rig != null && _wasSkel >= 0 && hairSet > 0 && Est.Names(Rig.Race) != null ? _wasSkel : -1;
+        string ownRace = Rig?.Race ?? "", ownSk = ownSkel > 0 ? Est.SkeletonPath(ownRace, ownSkel) : "", ownPh = ownSkel > 0 ? Est.PhysicsPath(ownRace, ownSkel) : "";
+        string ownSkFile = FileNow(ownSk), ownPhFile = FileNow(ownPh);
         _cts = new CancellationTokenSource();
         var ct = _cts.Token;
         Status = "Working...";
@@ -1520,6 +1669,11 @@ public sealed class Session : IDisposable
                     try
                     {
                         File.WriteAllBytes(file, r.Bytes);
+                        if (ownSkel > 0 && (bones == null || bones.PhybOnly))
+                        {
+                            if (ReadGameFile(ownSkFile, ownSk) is { } sk0) { var f0 = Path.Combine(_previewDir, $"preview_{n}.sklb"); File.WriteAllBytes(f0, sk0); extra[ownSk] = f0; }
+                            if (bones == null && ReadGameFile(ownPhFile, ownPh) is { } ph0) { var f0 = Path.Combine(_previewDir, $"preview_{n}.phyb"); File.WriteAllBytes(f0, ph0); extra[ownPh] = f0; }
+                        }
                         if (bones != null && !bones.EstOnly)
                         {
                             // the new skeleton and physics stand in for the hairstyle's (with the EST edit that loads them)
@@ -1540,8 +1694,10 @@ public sealed class Session : IDisposable
                         foreach (var (g, f) in extra) map[g] = f;
                         foreach (var (g, f) in _tuckPreview) map[g] = f;          // 0.2.4: the hair tucked under this hat, shown with it
                         foreach (var (g, f) in _mergePreview) map[g] = f;         // 0.2.4: the added pieces' materials and textures
-                        string manips = bones != null && bones.NeedsEst ? PenumbraBridge.Manips(new[] { Est.Manipulation(bones.Race, bones.HairSet, bones.Skel) }) : "";
-                        if (!settings.Any && bones == null && _tuckPreview.Count == 0 && _mergePreview.Count == 0 && _beforeMerge == null) { _p.Penumbra.StopPreview(); _p.Penumbra.RedrawPlayer(); }
+                        string manips = bones != null && bones.NeedsEst ? PenumbraBridge.Manips(new[] { Est.Manipulation(bones.Race, bones.HairSet, bones.Skel) })
+                                      : ownSkel >= 0 ? PenumbraBridge.Manips(new[] { Est.Manipulation(ownRace, hairSet, ownSkel) }) : "";
+                        if (asSaved) { _p.Penumbra.StopPreview(); _p.Penumbra.RedrawPlayer(); }       // it's what the mod has
+                        else if (Was == null && !settings.Any && bones == null && _tuckPreview.Count == 0 && _mergePreview.Count == 0 && _beforeMerge == null) { _p.Penumbra.StopPreview(); _p.Penumbra.RedrawPlayer(); }
                         else if (_p.Penumbra.Preview(map, out var err, manips)) _p.Penumbra.RedrawPlayer();
                         else Error = "Preview failed: " + err;
                     }
@@ -1613,6 +1769,12 @@ public sealed class Session : IDisposable
         var bones = IsHair ? ActiveBones : null;
         if (IsHair && !BonesOn && Bones.Tuned && (BoneBusy || bones == null)) { Status = BoneBusy ? "Still working out the hair's physics - press Save again in a moment." : "The movement changes couldn't be made (see Hair / Hats > Movement) - set it back to as it is to save without them."; return; }
         if (IsHair && BonesOn && (BoneBusy || bones == null)) { Status = BoneBusy ? "Still working out the new hair bones - press Save again in a moment." : "The new hair bones aren't made (see the Hair / Hats tab) - untick Add hair bones to save without them."; return; }
+        var was = Was;
+        if (was != null && Rig == null) { Status = "Your hair bones aren't read yet - Hair / Hats tab."; return; }
+        string race = Rig?.Race ?? "";
+        int hairSet = IsHair ? Est.HairSetOf(item.GamePaths) : 0;
+        var keep = bones != null || was != null ? Saveable(settings) : null;
+        string state = keep?.ToJson() ?? "";
         string modRoot = Path.Combine(_p.Penumbra.ModDirectory(), item.ModDir);
         var merge = MergeFiles.Count > 0 ? new Dictionary<string, byte[]>(MergeFiles, StringComparer.OrdinalIgnoreCase) : null;
         Status = "Saving...";
@@ -1629,14 +1791,22 @@ public sealed class Session : IDisposable
                 var note = Describe(settings);
                 if (r.Repaired) note = note == "saved" ? "8-bone fix" : note + ", 8-bone fix";   // shown in the Backups list
                 string boneNote = "";
-                if (bones != null)
+                HairWas? wasNow = null;
+                if (bones != null || was != null)
                 {
                     // the hair, its new skeleton and physics, and the option file that loads them - one backup set
-                    bones = HeldHair.Pick(bones, r.Bytes);
-                    var set = HairBoneSave.Files(modRoot, item.RelPath, bones, out boneNote);
+                    if (bones != null) bones = HeldHair.Pick(bones, r.Bytes);
+                    var set = HairBoneSave.Files(modRoot, item.RelPath, bones, out boneNote, was, race, hairSet);
                     set[item.RelPath] = r.Bytes;
                     var expectSet = new Dictionary<string, string> { [item.RelPath] = expect };
-                    _p.Backups.SaveSet(modRoot, item.ModDir, item.ModName, set, expectSet, note + $", {bones.BoneNoteShort}");
+                    var entry = _p.Backups.SaveSet(modRoot, item.ModDir, item.ModName, set, expectSet, note + ", " + (bones?.BoneNoteShort ?? "Tailor's hair bones taken off"));
+                    // the settings stay with the save: opened again, the hair is as it was left
+                    try
+                    {
+                        keep!.Race = race; keep.Set = hairSet;
+                        wasNow = HairMemory.Keep(entry, modRoot, item.RelPath, was, bones != null || settings.Any ? keep : null);
+                    }
+                    catch (Exception e) { Plugin.Log.Warning(e, "Tailor: couldn't keep the hair's settings with its save"); }
                 }
                 else
                 {
@@ -1660,11 +1830,17 @@ public sealed class Session : IDisposable
                 {
                     DiskSha = BackupStore.Sha(r.Bytes);
                     Last = r;
+                    if (keep != null && Item == item)
+                    {
+                        if (wasNow != null) { if (Was == null && _wasSkel < 0) _wasSkel = Math.Max(0, OwnHairSkel); Was = wasNow; _savedState = state; AsSaved = State() == state; }
+                        OldBones = null; BonesFrom = null;
+                    }
                     _repairSaved = true;
                     _p.Penumbra.StopPreview();
                     _p.Penumbra.ReloadMod(item.ModDir);
                     _p.Penumbra.RedrawPlayer();
                     Status = bones != null ? $"Saved into {item.ModName} {(bones.EstOnly ? "on the game's skeleton" : bones.PhybOnly ? "with its physics changed" : bones.GameSkel > 0 ? "on its own copy of the game's skeleton" : "with its new bones")} ({boneNote}). Redraw or change zones if they don't show. The old files are in Backups."
+                                           : was != null ? $"Saved into {item.ModName} without Tailor's bones: the hair is on what it had before. The old files are in Backups."
                                            : $"Saved into {item.ModName}. The old file is in Backups.";
                     SavedAt = DateTime.UtcNow;
                     Error = "";
@@ -1700,6 +1876,7 @@ public sealed class Session : IDisposable
     public void RefreshFromDisk()
     {
         if (Item == null) return;
+        if (Was != null) { Reload(); return; }
         try
         {
             var bytes = File.ReadAllBytes(Item.FullPath);
