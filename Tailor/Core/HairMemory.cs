@@ -89,6 +89,9 @@ public sealed class HairWas
         catch { return null; }
     }
 
+    /// <summary>0.2.23: the skeleton and physics files Tailor's saves added to the mod (they weren't there before its first bones).</summary>
+    public IEnumerable<string> AddedSkeletons => _files.Where(kv => kv.Value == null && IsSkel(kv.Key)).Select(kv => kv.Key);
+
     /// <summary>The mod as it is on disk now (nothing to go back to).</summary>
     public static HairWas AsIs(string modRoot) => new() { ModRoot = modRoot, Options = new ModOptions(modRoot) };
 
@@ -200,7 +203,10 @@ public sealed class HairMemory
         var now = new ModOptions(modRoot);
         // the skeleton and physics it was saved with are still there
         bool Intact(BackupEntry e) => e.Files.Select((f, i) => (f, i)).Where(x => x.f.EndsWith(".sklb", StringComparison.OrdinalIgnoreCase) || x.f.EndsWith(".phyb", StringComparison.OrdinalIgnoreCase))
-            .All(x => File.Exists(Path.Combine(modRoot, x.f)) && BackupStore.Sha(File.ReadAllBytes(Path.Combine(modRoot, x.f))) == e.ShasAfter[x.i]);
+            .All(x => x.i < e.ShasAfter.Count && (e.ShasAfter[x.i].Length == 0
+                // 0.2.31: a file the save took out (an earlier save's skeleton) is right when it's still gone
+                ? !File.Exists(Path.Combine(modRoot, x.f))
+                : File.Exists(Path.Combine(modRoot, x.f)) && BackupStore.Sha(File.ReadAllBytes(Path.Combine(modRoot, x.f))) == e.ShasAfter[x.i]));
         if (SavedHair.Read(top.Folder) is { } saved)
         {
             if (!Intact(top) || now.HairEst(saved.Race, saved.Set) != saved.Est) return null;

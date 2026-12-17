@@ -42,7 +42,13 @@ Pick a piece you're wearing (from any Penumbra mod), change it, and see it chang
 - **Lighter textures:** suggested smaller sizes (face, eyes, hair, ears and hats keep every texture; dye maps are never
   touched), with a before and after picture first. Or turn a whole mod off. Every change is backed up and can be put back.
 
+**Mashups**
+- Leave out any section of a hair or a piece of clothing, or add sections from another mod (any slot), trimmed to fit.
+- **Fit onto:** socks over or into shoes, sleeves over gloves - they sit right and move with what's under them.
+- Saved as a new mod, a new version each time: the mods you started from stay as they are.
+
 **And**
+- **Projects:** your work is kept as you go and can be opened again, with earlier copies to go back to.
 - A **body view** that shows where a piece jiggles, problem spots, and hair bones.
 - A **Physics** tab that shows what your physics mod does.
 - **Backups** of every save and every texture change, in a folder you pick, one click to put them back.

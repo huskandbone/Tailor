@@ -29,6 +29,7 @@ public sealed class Plugin : IDalamudPlugin
 
     public Configuration Config;
     public readonly PenumbraBridge Penumbra;
+    public readonly GlamourerBridge Glamourer;
     public readonly BackupStore Backups;
     public readonly Session Session;
     public readonly PhysicsLoader Physics;
@@ -81,6 +82,7 @@ public sealed class Plugin : IDalamudPlugin
         ConfigDir = PI.GetPluginConfigDirectory();
         Directory.CreateDirectory(ConfigDir);
         Penumbra = new PenumbraBridge(PI);
+        Glamourer = new GlamourerBridge(PI);
         Backups = new BackupStore(Config.BackupFolder.Length > 0 ? BackupStore.RootFor(Config.BackupFolder) : DefaultBackupRoot) { KeepPerFile = Config.KeepBackups };
         Session = new Session(this);
         Physics = new PhysicsLoader(this);
@@ -143,6 +145,7 @@ public sealed class Plugin : IDalamudPlugin
         }
         using (_updateCost.Time("open piece")) Session.Update();
         using (_updateCost.Time("physics")) Physics.Update();
+        if (Probe.Running) using (_updateCost.Time("probe")) Probe.Update();
         // 0.2.2: notice a change of clothes (once a second)
         if (DateTime.UtcNow >= _outfitAt)
         {
@@ -329,6 +332,7 @@ public sealed class Plugin : IDalamudPlugin
     {
         var a = args.Trim().ToLowerInvariant();
         if (a is "view" or "body" or "bodyview" or "body view") { _main.IsOpen = true; ViewWindow.Show(); return; }
+        if (a.StartsWith("probe") && PI.IsDev) { Probe.Start(double.TryParse(a[5..].Trim(), out var sec) && sec > 0 ? sec : 8); return; }   // dev only: HairProbe
         _main.Toggle();
     }
 
@@ -343,6 +347,8 @@ public sealed class Plugin : IDalamudPlugin
 
     /// <summary>0.2.12: how long Tailor's drawing takes, by piece (logged when slow). Update has its own.</summary>
     public readonly FrameCost Cost = new();
+    /// <summary>Dev only: measures how far the hair's bones swing ("/tailor probe").</summary>
+    public readonly HairProbe Probe = new();
     readonly FrameCost _updateCost = new();
 
     /// <summary>0.2.12: off the game's frame, once after loading: compiles the windows' code ahead (the first opening of

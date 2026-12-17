@@ -57,8 +57,33 @@ public sealed class FrameCost
         if (total < Slow && !logOpening) return;
         if (logOpening) _firstOpenLogged = true;
         var slowest = _parts.GroupBy(p => p.name).Select(g => (name: g.Key, ms: g.Sum(x => x.ms)))
-                            .OrderByDescending(p => p.ms).Take(6).Select(p => $"{p.name} {p.ms:F1} ms");
+                            .OrderByDescending(p => p.ms).Take(9).Select(p => $"{p.name} {p.ms:F1} ms");
         string line = $"Tailor took {total:F1} ms of a game frame ({where}{(opening ? ", the window opening" : "")}): {string.Join(", ", slowest)}";
         if (total >= Slow) Plugin.Log.Warning(line); else Plugin.Log.Information(line);
+        ToFile(line);
+    }
+
+    /// <summary>0.2.62: the same line in Tailor's own folder too (frame-costs.log, newest 512 KB), so it can be read even
+    /// when Dalamud's log has stopped (it stops at its size limit). Written off the game's frame.</summary>
+    static readonly object FileLock = new();
+    static void ToFile(string line)
+    {
+        string dir;
+        try { dir = Plugin.PI.GetPluginConfigDirectory(); } catch { return; }
+        string at = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff");
+        System.Threading.Tasks.Task.Run(() =>
+        {
+            lock (FileLock)
+            {
+                try
+                {
+                    var f = System.IO.Path.Combine(dir, "frame-costs.log");
+                    if (System.IO.File.Exists(f) && new System.IO.FileInfo(f).Length > 512 * 1024)
+                        System.IO.File.Move(f, f + ".old", true);
+                    System.IO.File.AppendAllText(f, $"{at} {line}{Environment.NewLine}");
+                }
+                catch { }
+            }
+        });
     }
 }

@@ -687,11 +687,13 @@ public sealed class MdlFile
                 for (int s = 0; s < 3; s++)
                 {
                     if (me.Stride[s] == 0) continue;
-                    if (me.VertexBufferOffset[s] != vb) { why = "vertex buffers not back to back"; return false; }
-                    vb += (uint)(me.Stride[s] * me.VertexCount);
+                    // 0.2.32: a few bytes of padding between buffers (AppendMesh rounds level 0's up to 8) are fine - every
+                    // rebuild reads each mesh from its own offset
+                    if (me.VertexBufferOffset[s] < vb || me.VertexBufferOffset[s] - vb >= 8) { why = "vertex buffers not back to back"; return false; }
+                    vb = me.VertexBufferOffset[s] + (uint)(me.Stride[s] * me.VertexCount);
                 }
             }
-            if (vb != VertexBufferSize[l]) { why = "vertex buffer size"; return false; }
+            if (vb > VertexBufferSize[l] || VertexBufferSize[l] - vb >= 8) { why = "vertex buffer size"; return false; }
             pos = IndexOffset[l] + IndexBufferSize[l];
         }
         if (pos != _headerEnd + Data.Length)

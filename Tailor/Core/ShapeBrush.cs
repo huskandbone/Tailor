@@ -4,6 +4,7 @@
 // then read back for every point (every LOD), so the far-away models get the same fix.
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Numerics;
 
 namespace Tailor.Core;
@@ -144,6 +145,170 @@ public sealed class ShapeField
         return fld;
     }
 
+    const float MaxFit = 0.03f, DeepInside = 0.025f;     // Fit onto: never moved further than 3 cm; deeper than 2.5 cm inside stays hidden
+
+    /// <summary>0.2.52, Fit onto: a part sits on another model (socks on shoes). Over: where it's inside the model within the
+    /// top band (Delta.Y deep, per side), it moves out just past it (Amount); lower down it stays hidden inside. Into: where
+    /// it's outside the model below its top, it moves in. The cloth round each spot eases with it (Soft), so no crease.</summary>
+    public static ShapeField FitOnto(Stroke k, IReadOnlyList<Vector3> P, IReadOnlyList<int> part, IReadOnlyList<(int a, int b, int c)> tris, BodySurface on,
+                                     BodySurface? hiddenIn = null, BodySurface? bigOf = null)
+    {
+        float topL = float.MinValue, topR = float.MinValue;
+        float bigTopL = float.MinValue, bigTopR = float.MinValue;
+        if (bigOf != null) foreach (var p in bigOf.P) { if (p.X >= 0) bigTopL = MathF.Max(bigTopL, p.Y); else bigTopR = MathF.Max(bigTopR, p.Y); }
+        float botL = float.MaxValue, botR = float.MaxValue;
+        foreach (var p in on.P)
+        {
+            if (p.X >= 0) { topL = MathF.Max(topL, p.Y); botL = MathF.Min(botL, p.Y); } else { topR = MathF.Max(topR, p.Y); botR = MathF.Min(botR, p.Y); }
+        }
+        if (botL == float.MaxValue) botL = botR; if (botR == float.MaxValue) botR = botL;
+        if (topL == float.MinValue) topL = topR; if (topR == float.MinValue) topR = topL;
+        float cover = MathF.Max(0f, k.Delta.Y);
+        var need = new Dictionary<int, (float need, Vector3 dir)>();
+        void Want(int i, float n, Vector3 dir) { if (!need.TryGetValue(i, out var o) || o.need < n) need[i] = (n, dir); }
+        bool Clip(Vector3 q, out float n, out Vector3 dir)
+        {
+            n = 0; dir = Vector3.Zero;
+            float top = q.X >= 0 ? topL : topR;
+            if (k.Into ? q.Y > top || q.Y < (q.X >= 0 ? botL : botR) + 0.01f : q.Y < top - cover) return false;
+            var (d, _, at, sn) = on.NearestDetail(q, 0.06f);
+            if (d > 0.06f || sn.LengthSquared() < 0.5f) return false;
+            sn = Vector3.Normalize(sn);
+            float over = Vector3.Dot(q - at, sn);                 // outside the model (minus = inside)
+            // Over: what's just under its surface comes out over it; deep inside (a sock's foot in the shoe) stays hidden
+            if (!k.Into) { if (over >= k.Amount || over < -DeepInside) return false; n = k.Amount - over; dir = sn; }
+            // Into: what pokes out of it (within reach: Delta.Y, 4 cm if unset) goes just inside
+            else
+            {
+                // 0.2.58: a small loose bit of this piece (a buckle, a pull) poking out of it goes in from further, anywhere
+                // (only above the top of its big pieces: a sole or heel cut into small pieces stays where it is)
+                bool small = bigOf != null && q.Y > (q.X >= 0 ? bigTopL : bigTopR) && bigOf.NearestDetail(q, 0.002f).dist > 0.001f;
+                if (over <= -k.Amount || over > (small ? 0.06f : k.Delta.Y > 0 ? k.Delta.Y : 0.04f)) return false;
+                // only what's right over its surface - not past its edge (a shoe's toe beyond a sock's hem stays put)
+                if (!small && over > 0.002f && Vector3.Dot(Vector3.Normalize(q - at), sn) < 0.8f) return false;
+                // 0.2.57: and only onto the part of it you can see (a sock's foot hidden inside this shoe doesn't count)
+                if (hiddenIn != null && !small)
+                {
+                    var (hd, _, hat, hn) = hiddenIn.NearestDetail(at, 0.03f);
+                    if (hd <= 0.03f && hn.LengthSquared() > 0.5f && Vector3.Dot(at - hat, Vector3.Normalize(hn)) < 0.001f) return false;
+                }
+                n = over + k.Amount; dir = -sn;
+            }
+            return n > 0;
+        }
+        // a few rounds on the moved points (thin straps and tight curves need more than one), the moves added up per point.
+        // 0.2.55: in parallel, and after the first round only round the points that moved (and their triangles)
+        var mine = Enumerable.Range(0, P.Count).Where(i => k.Hits(part[i])).ToList();
+        var myTris = tris.Where(t => k.Hits(part[t.a])).ToArray();
+        var cur = P.ToArray();
+        var total = new Vector3[P.Count];
+        var active = new bool[P.Count]; foreach (int i in mine) active[i] = true;
+        for (int round = 0, rounds = k.Into ? 3 : 10; round < rounds; round++)
+        {
+            need.Clear();
+            var pts = mine.Where(i => active[i]).ToArray();
+            var pr = new (bool hit, float n, Vector3 dir)[pts.Length];
+            System.Threading.Tasks.Parallel.For(0, pts.Length, x => { pr[x].hit = Clip(cur[pts[x]], out pr[x].n, out pr[x].dir); });
+            for (int x = 0; x < pts.Length; x++) if (pr[x].hit) Want(pts[x], pr[x].n, pr[x].dir);
+            var ts = myTris.Where(t => active[t.a] || active[t.b] || active[t.c]).ToArray();
+            var tr = new (bool hit, float n, Vector3 dir)[ts.Length];
+            System.Threading.Tasks.Parallel.For(0, ts.Length, x =>
+            {
+                var (a, b, c) = ts[x];
+                Vector3 pa = cur[a], pb = cur[b], pc = cur[c];
+                foreach (var q in new[] { (pa + pb + pc) / 3f, (pa + pb) / 2f, (pb + pc) / 2f, (pc + pa) / 2f })
+                    if (Clip(q, out var n, out var dir) && n > tr[x].n) tr[x] = (true, n, dir);
+            });
+            for (int x = 0; x < ts.Length; x++) if (tr[x].hit) { Want(ts[x].a, tr[x].n, tr[x].dir); Want(ts[x].b, tr[x].n, tr[x].dir); Want(ts[x].c, tr[x].n, tr[x].dir); }
+            if (need.Count == 0) break;
+            var step = new ShapeField(k.Soft, true);
+            foreach (var (i, (n, dir)) in need) step.Add(cur[i], dir, n);
+            Array.Clear(active);
+            foreach (int i in mine)
+            {
+                var mv = step.At(cur[i]);
+                if (mv == Vector3.Zero) continue;
+                var t = total[i] + mv;
+                if (t.Length() > MaxFit) { t = Vector3.Normalize(t) * MaxFit; mv = t - total[i]; }      // never flung far
+                if (mv.LengthSquared() < 1e-10f) continue;
+                cur[i] += mv; total[i] = t; active[i] = true;
+            }
+        }
+        // 0.2.57: even the moves out over the cloth around (no ragged hem), keeping the most each spot needed
+        if (!k.Into)
+        {
+            var nb = new Dictionary<int, List<int>>();
+            void L(int x, int y) { if (!nb.TryGetValue(x, out var li)) nb[x] = li = new List<int>(); li.Add(y); }
+            foreach (var (a, b, c) in myTris) { L(a, b); L(a, c); L(b, a); L(b, c); L(c, a); L(c, b); }
+            for (int pass = 0; pass < 4; pass++)
+            {
+                var next = (Vector3[])total.Clone();
+                foreach (int i in mine)
+                {
+                    if (!nb.TryGetValue(i, out var li)) continue;
+                    Vector3 sum = total[i]; foreach (int j in li) sum += total[j];
+                    var avg = sum / (li.Count + 1);
+                    next[i] = avg.LengthSquared() > total[i].LengthSquared() ? avg : Vector3.Lerp(total[i], avg, 0.5f);
+                }
+                total = next;
+            }
+            foreach (int i in mine) if (total[i].Length() > MaxFit) total[i] = Vector3.Normalize(total[i]) * MaxFit;
+        }
+        // every point of the part goes in (still ones too), so the others' LODs follow their own spot exactly
+        var fld = new ShapeField(MathF.Max(k.Soft, 0.005f), false);
+        foreach (int i in mine) fld.Add(P[i], total[i], 0f);
+        return fld;
+    }
+
+    /// <summary>0.2.35, Move strand: the whole loose piece under the brush (a strand, a lock) moves with the drag. Its top end
+    /// (the root, on the scalp) stays put and it bends smoothly down to the spot that was grabbed; from there to the tip
+    /// it moves the whole way. Everything else stays put, even strands lying right against it.</summary>
+    public static ShapeField Strand(Stroke k, IReadOnlyList<Vector3> P, IReadOnlyList<int> part, IReadOnlyList<(int a, int b, int c)> tris)
+    {
+        var fld = new ShapeField(0.003f, false);
+        int n = P.Count, seed = -1;
+        float best = MathF.Max(k.Radius, 0.02f); best *= best;
+        for (int i = 0; i < n; i++)
+            if (k.Hits(part[i])) { float d = (P[i] - k.Center).LengthSquared(); if (d < best) { best = d; seed = i; } }
+        if (seed < 0) return fld;
+        // loose pieces: joined by their triangles, and by points at the same spot (a strand split at a seam stays one strand)
+        var up = new int[n];
+        for (int i = 0; i < n; i++) up[i] = i;
+        int Find(int x) { while (up[x] != x) { up[x] = up[up[x]]; x = up[x]; } return x; }
+        void Join(int a, int b) { a = Find(a); b = Find(b); if (a != b) up[a] = b; }
+        foreach (var (a, b, c) in tris) { Join(a, b); Join(b, c); }
+        var spot = new Dictionary<(int, int, int), int>();
+        for (int i = 0; i < n; i++)
+        {
+            var key = ((int)MathF.Round(P[i].X * 20000), (int)MathF.Round(P[i].Y * 20000), (int)MathF.Round(P[i].Z * 20000));
+            if (spot.TryGetValue(key, out int j)) Join(i, j); else spot[key] = i;
+        }
+        int root = Find(seed);
+        var comp = new List<int>();
+        float top = float.MinValue;
+        for (int i = 0; i < n; i++) if (k.Hits(part[i]) && Find(i) == root) { comp.Add(i); top = MathF.Max(top, P[i].Y); }
+        float span = MathF.Max(0.01f, top - P[seed].Y);
+        var mine = new HashSet<int>(comp);
+        foreach (int i in comp)
+        {
+            float t = Math.Clamp((top - P[i].Y) / span, 0f, 1f);
+            fld.Add(P[i], k.Delta * (t * t * (3f - 2f * t) * k.Strength), 0f);
+        }
+        // the points around it that aren't part of it stay where they are (so a strand lying against it isn't dragged along)
+        var near = new Dictionary<(int, int, int), bool>();
+        foreach (int i in comp) near[fld.Cell(P[i])] = true;
+        for (int i = 0; i < n; i++)
+        {
+            if (mine.Contains(i)) continue;
+            var c = fld.Cell(P[i]);
+            bool by = false;
+            for (int dx = -1; dx <= 1 && !by; dx++) for (int dy = -1; dy <= 1 && !by; dy++) for (int dz = -1; dz <= 1 && !by; dz++)
+                by = near.ContainsKey((c.Item1 + dx, c.Item2 + dy, c.Item3 + dz));
+            if (by) fld.Add(P[i], Vector3.Zero, 0f);
+        }
+        return fld;
+    }
+
     /// <summary>Smooth shape: the points under the brush move toward their neighbours' middle, then back out a little
     /// (twice each round, three rounds), so bumps even out but the cloth doesn't shrink onto the body.</summary>
     public static ShapeField Smooth(Stroke k, IReadOnlyList<Vector3> P, IReadOnlyList<int> part, IReadOnlyList<(int a, int b, int c)> tris)
@@ -180,7 +345,8 @@ public sealed class ShapeField
         var Q = new Vector3[n];
         for (int i = 0; i < n; i++) Q[i] = P[i];
         var next = new Vector3[n];
-        for (int round = 0; round < 3; round++)
+        int rounds = Math.Max(3, 2 + (int)MathF.Round(k.Strength * 6));       // 0.2.47: up to 8 at full strength
+        for (int round = 0; round < rounds; round++)
             foreach (float step in new[] { 0.5f, -0.53f })
             {
                 for (int i = 0; i < n; i++)

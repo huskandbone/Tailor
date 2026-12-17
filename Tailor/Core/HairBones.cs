@@ -36,7 +36,12 @@ public sealed class HairBoneSettings
     /// <summary>0.2.15: on the game's side hair skeleton (HeldHair.Skel), long front hair held the way that skeleton is meant to be used.</summary>
     public bool Held;
     public bool OnHeld => Game && Held;
-    public HairBoneSettings Clone() => (HairBoneSettings)MemberwiseClone();
+    public HairBoneSettings Clone()
+    {
+        var c = (HairBoneSettings)MemberwiseClone();
+        c.Front = Front.Clone(); c.Back = Back.Clone();
+        return c;
+    }
     /// <summary>What changes where the bones go (the rest only changes the physics file).</summary>
     public string PlanKey => string.Create(CultureInfo.InvariantCulture, $"{Chains}|{Bones}|{StartCm:F2}|{Manual}") + (OnGame ? $"|g{GameSkel}" : "");
     public string Key => string.Create(CultureInfo.InvariantCulture, $"{PlanKey}|{Swing:F2}|{Hold:F2}|{Weight:F2}|{Collide}") + (Like > 0 ? $"|like{Like}" : "") + (Tuned ? "|" + TuneKey : "");
@@ -44,9 +49,13 @@ public sealed class HairBoneSettings
     /// 1 = as it is. Bounce: how long it keeps swinging. Swing: how far each bone may swing. Heavy: how hard it's pulled down.
     /// Wind: how much the wind moves it. Shape: how strongly it springs back to the shape it was made in.</summary>
     public float TuneBounce = 1f, TuneSwing = 1f, TuneHeavy = 1f, TuneWind = 1f, TuneShape = 1f;
-    public bool Tuned => TuneBounce != 1f || TuneSwing != 1f || TuneHeavy != 1f || TuneWind != 1f || TuneShape != 1f || Chest;
-    public string TuneKey => string.Create(CultureInfo.InvariantCulture, $"t{TuneBounce:F2}/{TuneSwing:F2}/{TuneHeavy:F2}/{TuneWind:F2}/{TuneShape:F2}") + (Chest ? "/chest" : "");
-    public void ResetTune() { TuneBounce = TuneSwing = TuneHeavy = TuneWind = TuneShape = 1f; }
+    /// <summary>0.2.22: the same five again for the locks that hang in front of you / behind you only, on top of the ones above
+    /// (1 = as the ones above make it). Which locks: where each lock's last bone sits (PhybTune.Area).</summary>
+    public MoveTune Front = new(), Back = new();
+    public bool Tuned => TuneBounce != 1f || TuneSwing != 1f || TuneHeavy != 1f || TuneWind != 1f || TuneShape != 1f || Chest || Front.Any || Back.Any;
+    public string TuneKey => string.Create(CultureInfo.InvariantCulture, $"t{TuneBounce:F2}/{TuneSwing:F2}/{TuneHeavy:F2}/{TuneWind:F2}/{TuneShape:F2}") + (Chest ? "/chest" : "")
+                             + (Front.Any ? "/f" + Front.Key : "") + (Back.Any ? "/b" + Back.Key : "");
+    public void ResetTune() { TuneBounce = TuneSwing = TuneHeavy = TuneWind = TuneShape = 1f; Front = new(); Back = new(); }
     /// <summary>0.1.27: your own bones get the physics of a game hairstyle's skeleton (its number; 0 = Tailor's sliders) - its
     /// collision shapes (what keeps its hair off your head and body), how loose, heavy and springy each of its locks is; each of
     /// your locks takes after the game lock it came from (Start from a game skeleton), else the one nearest it.</summary>
@@ -217,6 +226,15 @@ public sealed class HairLockSave
     public float Follow = 1f, Reach = 6f, Swing = 0.5f;
     public float[]? Q;                   // 0.1.24: where its points sit once posed (null: where the hair was made)
     public int L = -1;                   // 0.1.27: the game lock it was copied from
+}
+
+/// <summary>0.2.22: how lively one area's locks are, on top of the whole hair's (1 = no change).</summary>
+public sealed class MoveTune
+{
+    public float Bounce = 1f, Swing = 1f, Heavy = 1f, Wind = 1f, Shape = 1f;
+    public bool Any => Bounce != 1f || Swing != 1f || Heavy != 1f || Wind != 1f || Shape != 1f;
+    public string Key => string.Create(CultureInfo.InvariantCulture, $"{Bounce:F2}/{Swing:F2}/{Heavy:F2}/{Wind:F2}/{Shape:F2}");
+    public MoveTune Clone() => (MoveTune)MemberwiseClone();
 }
 
 public sealed class HairChainPlan
@@ -837,15 +855,6 @@ public static class HairBoneSave
         string hr = Norm(hairRel);
         int at = hr.IndexOf("chara/", StringComparison.OrdinalIgnoreCase);
         string prefix = at >= 0 ? hr.Substring(0, at) : hr.LastIndexOf('/') is var sl && sl >= 0 ? hr.Substring(0, sl + 1) : "";
-        string Rel(string gamePath)
-        {
-            foreach (var c in cs)
-                if (c.Node["Files"] is JsonObject files)
-                    foreach (var kv in files)
-                        if (string.Equals(Norm(kv.Key), gamePath, StringComparison.OrdinalIgnoreCase) && kv.Value is JsonValue v && v.TryGetValue<string>(out var r) && r.Length > 0)
-                            return Norm(r);   // the mod already has one: it's replaced
-            return prefix + gamePath;
-        }
         var changed = new HashSet<string>(undone, StringComparer.OrdinalIgnoreCase);
         if (f.EstOnly)
         {
@@ -856,7 +865,14 @@ public static class HairBoneSave
             note = f.BoneNoteShort + $", loaded for hairstyle {f.HairSet} by an EST edit in {string.Join(", ", cs.Select(c => c.Name))}";
             return only;
         }
-        string skRel = Rel(f.SklbPath), phRel = Rel(f.PhybPath);
+        // 0.2.27: each save writes its skeleton and physics under a new file name. The game keeps a skeleton it has loaded
+        // by its file's path and goes on using it after the file changes (redraws don't drop it): a save into the same file
+        // name left the character on the old skeleton (Dec 16, 2026: the side hair bones the front rides were
+        // missing in game, so the front hung stiff). The maker's own file isn't written over; an earlier save's file comes
+        // out (HairWas.AddedSkeletons).
+        string stamp = DateTime.Now.ToString("yyMMddHHmmssff");
+        string Fresh(string rel) => rel.Insert(rel.LastIndexOf('.'), ".t" + stamp);
+        string skRel = Fresh(prefix + f.SklbPath), phRel = Fresh(prefix + f.PhybPath);
         foreach (var c in cs)
         {
             if (!f.PhybOnly) changed.Add(opts.SetFile(c, f.SklbPath, skRel));
@@ -986,7 +1002,9 @@ public static class HairBoneBuilder
         res.Notes.Add($"Physics like {t.LikeFrom}: {keep.Count} collision shapes" + (dropped.Count > 0 ? $" ({dropped.Count} on its own hair bones left out)" : "") +
                       ", each lock's settings from its lock" + (extra.Count > 0 ? ", " + string.Join(", ", extra) : "") +
                       (links.skipped > 0 ? $" ({links.skipped} link{(links.skipped == 1 ? "" : "s")} between its locks left out: your locks don't pair up one-to-one with them)" : "") + ".");
-        PhybTune.Apply(sim, tune, _ => true);
+        var tips = plan.Chains.Where(c => c.Names.Count > 0).ToDictionary(c => c.Names[^1], c => c.PosePoints[^1], StringComparer.Ordinal);
+        float faceZ = plan.Kao.Translation.Z;
+        PhybTune.Apply(sim, tune, _ => true, n => tips.TryGetValue(n, out var p) ? PhybTune.AreaOf(p.Z, faceZ) : PhybTune.AreaByName(n));
         return sim;
     }
 

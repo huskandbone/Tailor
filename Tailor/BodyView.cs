@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Bindings.ImGuizmo;
 using Dalamud.Interface.Textures;
+using Dalamud.Interface.Utility;
 using Dalamud.Interface.Textures.TextureWraps;
 using Tailor.Core;
 
@@ -26,9 +27,11 @@ public sealed class BodyView : IDisposable
     public PhysArea? Area;
     public bool FitPiece = true;              // frame on the piece (off: the whole body)
     public bool ShowHair = true;
+    // 0.2.50: what else is drawn round the piece (each can be hidden, to reach the piece)
+    public bool ShowBody = true, ShowFace = true, ShowClothes;
     public bool GizmoOn = true;
     public ImGuizmoOperation Op = ImGuizmoOperation.Translate;
-    public enum Tool { Gizmo, Grab, PushOut, PullIn, FixClip, MatchSkin, Smooth, Stiffen, Loosen, Bones, Paint, BlurBounce, SmoothShape, Group }
+    public enum Tool { Gizmo, Grab, PushOut, PullIn, FixClip, MatchSkin, Smooth, Stiffen, Loosen, Bones, Paint, BlurBounce, SmoothShape, Group, MoveStrand, Cut, Select }
     /// <summary>0.1.25, the Paint brush: the hair bone it paints on ("j_kao": back onto the head).</summary>
     public string PaintBone = "";
     /// <summary>0.1.26: a bone picked in the list of which hair each bone carries - the hair shows its share (Hair: sway).</summary>
@@ -42,10 +45,21 @@ public sealed class BodyView : IDisposable
     /// <summary>0.2.2, the Blur bounce brush: how far the bounce is spread (cm).</summary>
     public float BlurCm = 3f;
     public bool BrushPartOnly;
+    /// <summary>0.2.37, Cut away: the whole loose strand under the mouse (else only what's inside the brush).</summary>
+    public bool CutWhole = true;
+    Dictionary<int, HashSet<int>>? _markSnap;
+    /// <summary>0.2.38, Select: the whole strand under the mouse (else what's inside the brush).</summary>
+    public bool SelectWhole = true;
+    /// <summary>0.2.35: the parts that aren't picked: 0 shown, 1 faded, 2 hidden (easier to reach the picked one).</summary>
+    public int Others;
     /// <summary>0.2.13, Fix clipping: how far the cloth around a clipping spot eases out (cm).</summary>
     public float SoftCm = 2f;
     /// <summary>0.2.13: every stroke also goes on the other side (left/right).</summary>
     public bool BrushMirror;
+    // 0.2.47: soft / even / point; 0.2.48: softer, and each brush keeps its own (Grab and Move strand start Softer)
+    readonly Dictionary<Tool, int> _edges = new() { [Tool.Grab] = 3, [Tool.MoveStrand] = 3 };
+    List<Stroke>? _cleared; string _clearedFor = "";
+    public int BrushEdge { get => _edges.GetValueOrDefault(Using); set => _edges[Using] = value; }
     Stroke? _grab, _grabMirror;                     // the grab being dragged (and its other side)
     DateTime _lastStampAt;
     Vector2 _grabFrom, _lastStamp;
@@ -163,6 +177,18 @@ public sealed class BodyView : IDisposable
     }
 
     /// <summary>Centres on the picked part (or the whole piece) and zooms in.</summary>
+    static string PartLabel(Session s, int part)
+    {
+        var pp = s.PickedParts.FirstOrDefault(a => a.Part == part) ?? s.MashAddedList.FirstOrDefault(a => a.Part == part);
+        if (pp != null) return $" ({pp.Name})";
+        if (s.Model == null) return "";
+        var lm = s.Model.LodMeshes(0).ToList();
+        if (part >= lm.Count) return "";
+        var me = s.Model.Meshes[lm[part]];
+        string mat = me.MaterialIndex < s.Model.MaterialNames.Count ? System.IO.Path.GetFileNameWithoutExtension(s.Model.MaterialNames[me.MaterialIndex]) : "";
+        return mat.Length > 0 ? $" ({mat})" : "";
+    }
+
     void FramePart(int selected)
     {
         var pv = _piece; var fr = _frame;
@@ -184,7 +210,13 @@ public sealed class BodyView : IDisposable
     void Navigate(bool over, Vector2 at, bool leftFree)
     {
         var io = ImGui.GetIO();
-        if (over && io.MouseWheel != 0) { ZoomAt(at, io.MouseWheel); _quietAt = DateTime.UtcNow.AddMilliseconds(350); }
+        if (over && io.MouseWheel != 0 && BrushPicked && (io.KeyShift || io.KeyCtrl))
+        {
+            // 0.2.47: Shift+wheel sizes the brush, Ctrl+wheel sets its strength
+            if (io.KeyShift) BrushCm = Math.Clamp(BrushCm * (io.MouseWheel > 0 ? 1.15f : 1 / 1.15f), 0.3f, 15f);
+            else BrushStrength = Math.Clamp(BrushStrength + (io.MouseWheel > 0 ? 0.05f : -0.05f), 0.05f, 1f);
+        }
+        else if (over && io.MouseWheel != 0) { ZoomAt(at, io.MouseWheel); _quietAt = DateTime.UtcNow.AddMilliseconds(350); }
         if (_nav == Nav.None && over)
         {
             void Begin(Nav n, ImGuiMouseButton b) { _nav = n; _navButton = b; _navCentre = _frame?.Mid ?? Vector3.Zero; }
@@ -241,7 +273,7 @@ public sealed class BodyView : IDisposable
         // controls
         if (!physicsOnly)
         {
-            ImGui.SetNextItemWidth(170);
+            ImGui.SetNextItemWidth(170 * ImGuiHelpers.GlobalScale);
             if (ImGui.BeginCombo("##vmode", Modes.First(x => x.m == mode).label))
             {
                 foreach (var (m, label) in Modes)
@@ -257,7 +289,7 @@ public sealed class BodyView : IDisposable
         }
         if (mode is not (ViewMode.Place or ViewMode.HairSway or ViewMode.HairGroups))
         {
-            ImGui.SetNextItemWidth(110);
+            ImGui.SetNextItemWidth(110 * ImGuiHelpers.GlobalScale);
             if (ImGui.BeginCombo("##varea", Area?.ToString() ?? "All areas"))
             {
                 foreach (var a in AreaChoices)
@@ -270,7 +302,15 @@ public sealed class BodyView : IDisposable
         {
             Theme.Check("Fit the piece##vz", ref FitPiece);
             if (ImGui.IsItemHovered()) ImGui.SetTooltip("Frame the picture on the piece (off: the whole body).");
-            if (charSpace) { ImGui.SameLine(); Theme.Check("Hair##vh", ref ShowHair); }
+            ImGui.SameLine(); Theme.Check("Body##vbody", ref ShowBody);
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Show the body. Off: only the piece (and what's ticked next to this).");
+            if (charSpace)
+            {
+                ImGui.SameLine(); Theme.Check("Hair##vh", ref ShowHair);
+                ImGui.SameLine(); Theme.Check("Face, ears##vfe", ref ShowFace);
+                ImGui.SameLine(); Theme.Check("Clothes##vcl", ref ShowClothes);
+                if (ImGui.IsItemHovered()) ImGui.SetTooltip("Show the other clothes you're wearing round the piece.");
+            }
             if (mode == ViewMode.HairGroups)
             {
                 ImGui.SameLine();
@@ -294,6 +334,21 @@ public sealed class BodyView : IDisposable
             ImGui.SameLine();
             if (ImGui.Button("Frame part##vf")) FramePart(selected);
             if (ImGui.IsItemHovered()) ImGui.SetTooltip("Centre on the part you've picked (or the whole piece) and zoom in.");
+        }
+        // 0.2.39: which part the gizmo and "Only the picked part" brushes work on, on a line of its own (it was cut off at the edge)
+        if (havePiece && !physicsOnly)
+        {
+            if (selected >= 0)
+            {
+                Theme.Wrapped($"Working on part {selected + 1}{PartLabel(s, selected)} - " +
+                              (mode == ViewMode.Place ? "yellow" : "in colour, the others grey") + ".", Theme.Gold);
+                ImGui.SetNextItemWidth(150f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale);
+                string[] oth = { "Others shown", "Others faded", "Others hidden" };
+                ImGui.Combo("##voth", ref Others, oth, oth.Length);
+                if (ImGui.IsItemHovered()) ImGui.SetTooltip("The parts you haven't picked: shown, faded, or hidden - so the picked part is easy to see and brush.");
+                ImGui.SameLine(); if (ImGui.SmallButton("Whole piece##vwp")) _p.Main.PickPart(-1);
+            }
+            else ImGui.TextDisabled("Working on the whole piece. Click a part to work on just it.");
         }
         ImGui.SameLine();
         ImGui.TextDisabled("(?)");
@@ -325,8 +380,9 @@ public sealed class BodyView : IDisposable
             focus = new HashSet<string>(fc.Names, StringComparer.Ordinal);
         else if (hair && mode == ViewMode.HairSway && ShowBone.Length > 0 && s.WorkRig is { } sr && sr.Bones.ContainsKey(ShowBone))
             focus = new HashSet<string>(StringComparer.Ordinal) { ShowBone };
-        string focusKey = focus == null ? "" : string.Join(",", focus);
-        var key = (body, phys, mode, cam, Area, FitPiece, ShowHair, sel, _p.Donors.Version, charSpace,
+        string focusKey = (focus == null ? "" : string.Join(",", focus)) + "|o" + (sel >= 0 ? Others : 0) + "|s" + s.SelectVersion;
+        _markSnap = s.SelectedPoints.Count == 0 ? null : s.SelectedPoints.ToDictionary(k => k.Key, k => k.Value.ToHashSet());
+        var key = (body, phys, mode, cam, Area, FitPiece, (ShowHair, ShowBody, ShowFace, ShowClothes), sel, _p.Donors.Version, charSpace,
                    mode == ViewMode.BodyPhysics ? null : s.Shown, (W, H, ss), focusKey + (mode == ViewMode.HairGroups && PullApart ? "|apart" : ""));
         if (!_busy && !Equals(key, _shownKey))
             Start(key, body, phys, mode, havePiece ? s.Shown : null, charSpace, charSpace ? s.Item!.Race : "", sel, cam, W, H, ss, focus);
@@ -512,6 +568,13 @@ public sealed class BodyView : IDisposable
     static readonly (Tool t, string label, string tip)[] Brushes =
     {
         (Tool.Grab, "Grab", "Drag a spot: the cloth around it follows, softly (like Blender's elastic grab)."),
+        (Tool.Select, "Select", "Click strands or loose pieces to select them (pink); Shift+click takes one off again. Whole strand off:\n" +
+                                "what's inside the brush. Then Make it a part: the gizmo, Move / Turn / Size and every brush\n" +
+                                "(with Only the picked part) work on just that."),
+        (Tool.Cut, "Cut away", "Mashup: click a piece of hair to take it away - the whole strand under the mouse, or (Whole strand off)\n" +
+                               "just what's inside the brush. Mirror left/right cuts the other side too. Undo takes the last cut back."),
+        (Tool.MoveStrand, "Move strand", "Hair: drag a strand - the whole strand moves, its root stays on the scalp and it bends\n" +
+                                         "smoothly down to where you grabbed it. Strands lying against it stay where they are."),
         (Tool.PushOut, "Pull out", "Click, or hold, where the body pokes through: the cloth moves straight away from the skin under it,\n" +
                                    "1 mm a click (5 mm a second held) at full strength, strongest in the middle and fading to nothing at the edge.\n" +
                                    "Both sides of a thick or two-sided skirt move together. (Without a body picked: along the cloth's own facing.)"),
@@ -545,7 +608,7 @@ public sealed class BodyView : IDisposable
     };
     static readonly (string title, Tool[] tools)[] ForHair =
     {
-        ("Its shape", new[] { Tool.Grab, Tool.PushOut, Tool.PullIn, Tool.SmoothShape }),
+        ("Its shape", new[] { Tool.Select, Tool.Cut, Tool.MoveStrand, Tool.Grab, Tool.PushOut, Tool.PullIn, Tool.SmoothShape }),
         ("How it moves", new[] { Tool.Smooth, Tool.Stiffen, Tool.Loosen, Tool.Paint, Tool.Group }),
     };
 
@@ -604,6 +667,9 @@ public sealed class BodyView : IDisposable
         [Tool.Gizmo] = "Drag the arrows to move, the rings to turn, the boxes to size the picked part (yellow) - or the whole piece.",
         [Tool.Bones] = "Drag a dot to move a bone. Click a lock's line to pick that lock.",
         [Tool.Grab] = "Drag a spot: the cloth around it follows, softly.",
+        [Tool.MoveStrand] = "Drag a strand: all of it moves, its root stays on the scalp.",
+        [Tool.Cut] = "Click a strand to take it away (Mashup). Fade or hide the other parts to reach the one you want.",
+        [Tool.Select] = "Click strands to select them (pink), then Make it a part - then move, size or brush just that.",
         [Tool.PushOut] = "Click or hold where the body pokes through: the cloth moves straight away from the skin, softly at the edge.",
         [Tool.PullIn] = "Click or hold where the cloth stands off too far: it moves in toward the skin, softly at the edge.",
         [Tool.FixClip] = "Click where skin shows through: the cloth there goes just outside the skin, and the cloth around eases out.",
@@ -679,6 +745,20 @@ public sealed class BodyView : IDisposable
             float st = BrushStrength * 100;
             if (Theme.SliderFloat("Strength##vbt", ref st, 5, 100, "%.0f%%")) BrushStrength = st / 100;
         }
+        if (Using is not (Tool.Group or Tool.Select or Tool.Cut))
+        {
+            ImGui.TextUnformatted("Edge:");
+            foreach (var (k, lab, tip) in new[] { (3, "Softer", "Blends out gently past the ring (the faint outer ring): no crease where the moved\ncloth meets the rest. Best for Grab."),
+                                                  (0, "Soft", "Strongest in the middle, fading smoothly to the ring."),
+                                                  (1, "Even", "Full strength across the brush, a quick fade at the rim."),
+                                                  (2, "Point", "Strong only in the middle: for small fixes.") })
+            {
+                ImGui.SameLine();
+                if (ImGui.RadioButton(lab + "##vbe" + k, BrushEdge == k)) BrushEdge = k;
+                if (ImGui.IsItemHovered()) ImGui.SetTooltip(tip);
+            }
+        }
+        ImGui.TextDisabled("Over the picture: [ ] or Shift+wheel = size, Ctrl+wheel = strength, Ctrl+Z = undo.");
         if (Using == Tool.BlurBounce)
         {
             ImGui.SetNextItemWidth(width);
@@ -691,6 +771,46 @@ public sealed class BodyView : IDisposable
             Theme.SliderFloat("Soft edge (cm)##vbsoft", ref SoftCm, 0.3f, 8f, "%.1f");
             if (ImGui.IsItemHovered()) ImGui.SetTooltip("How far the cloth around a clipping spot eases out: wider = a gentler slope.\nSmall: only the cloth right at the spot moves.");
         }
+        if (Using == Tool.Select)
+        {
+            Theme.Check("Whole strand##vbsw", ref SelectWhole);
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip("On: a click selects the whole strand under the mouse. Off: what's inside the brush.");
+            ImGui.SameLine();
+            Theme.Check("Mirror left/right##vbsm", ref BrushMirror);
+            int nsel = s.SelectedCount;
+            if (nsel > 0)
+            {
+                if (Theme.SoftButton(Ico.Puzzle, $"Make it a part ({nsel:N0} triangles)##vbsmk")) { s.MakeSelectedAPart(); Using = Tool.Gizmo; }
+                if (ImGui.IsItemHovered()) ImGui.SetTooltip("The selected strands become a part of their own: then move, turn and size them with the gizmo\n" +
+                                                            "(or the Edits tab), and brush them with Only the picked part.");
+                ImGui.SameLine(); if (ImGui.SmallButton("Clear##vbscl")) s.ClearSelection();
+            }
+            else ImGui.TextDisabled("Nothing selected yet.");
+            if (s.SelectNote.Length > 0) Theme.Wrapped(s.SelectNote, Theme.Peach);
+            int pk = 0;
+            foreach (var a in s.PickedParts.ToList())
+            {
+                ImGui.TextDisabled(a.Name);
+                if (a.Part >= 0) { ImGui.SameLine(); if (ImGui.SmallButton($"Pick it##vbpp{pk}")) { s.PickNext = a.Part; Using = Tool.Gizmo; } }
+                ImGui.SameLine(); if (ImGui.SmallButton($"Put back##vbpb{pk}")) s.PutPickedBack(a);
+                pk++;
+            }
+            return;
+        }
+        if (Using == Tool.Cut)
+        {
+            Theme.Check("Whole strand##vbcw", ref CutWhole);
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip("On: a click takes the whole strand under the mouse. Off: only what's inside the brush.");
+            ImGui.SameLine();
+            Theme.Check("Mirror left/right##vbcm", ref BrushMirror);
+            int nc = s.MashCuts.Count;
+            if (nc > 0)
+            {
+                ImGui.SameLine(); if (ImGui.SmallButton("Undo##vbcu")) s.UndoCut();
+                ImGui.SameLine(); if (ImGui.SmallButton($"Clear {nc}##vbcc")) s.ClearCuts();
+            }
+            return;
+        }
         Theme.Check("Only the picked part##vbp", ref BrushPartOnly);
         if (ImGui.IsItemHovered()) ImGui.SetTooltip("Brush only the part picked in Which part (yellow in Piece: placing), so a strap or a layer under it isn't touched.");
         ImGui.SameLine();
@@ -700,15 +820,62 @@ public sealed class BodyView : IDisposable
         if (n > 0)
         {
             ImGui.SameLine();
-            if (ImGui.SmallButton("Undo##vbu"))
-            {
-                bool pair = s.Edit.Strokes[n - 1].Mirrored;
-                s.Edit.Strokes.RemoveAt(n - 1);
-                if (pair && s.Edit.Strokes.Count > 0) s.Edit.Strokes.RemoveAt(s.Edit.Strokes.Count - 1);
-                s.Changed();
-            }
+            if (ImGui.SmallButton("Undo##vbu")) UndoStroke(s);
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Takes the last stroke back (Ctrl+Z over the picture).");
             ImGui.SameLine();
-            if (ImGui.SmallButton($"Clear {n}##vbc")) { s.Edit.Strokes.Clear(); s.Changed(); }
+            if (ImGui.SmallButton($"Clear {n}##vbc"))
+            {
+                s.KeepCopy($"before Clear {n} strokes");
+                _cleared = s.Edit.Strokes.ToList(); _clearedFor = s.Item?.FullPath ?? "";
+                s.Edit.Strokes.Clear(); s.Changed();
+            }
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Takes every stroke away. A copy is kept first: Bring them back right after, or\nProjects > earlier copies.");
+        }
+        // 0.2.51: a Clear by accident - straight back
+        if (_cleared != null && _clearedFor == (s.Item?.FullPath ?? "") && s.Edit.Strokes.Count == 0)
+        {
+            ImGui.SameLine();
+            if (ImGui.SmallButton($"Bring back {_cleared.Count}##vbbb")) { s.Edit.Strokes.AddRange(_cleared); _cleared = null; s.Changed(); }
+        }
+    }
+
+    static void UndoStroke(Session s)
+    {
+        int n = s.Edit.Strokes.Count;
+        if (n == 0) return;
+        bool pair = s.Edit.Strokes[n - 1].Mirrored;
+        s.Edit.Strokes.RemoveAt(n - 1);
+        if (pair && s.Edit.Strokes.Count > 0) s.Edit.Strokes.RemoveAt(s.Edit.Strokes.Count - 1);
+        s.Changed();
+    }
+
+    /// <summary>0.2.47: lights up the points a brush at point i will touch - brightest in the middle, fading to the rim,
+    /// as strong as the brush's edge makes them; only points you can see (the picture's own spot there is in the brush).</summary>
+    void Glow(ImDrawListPtr dl, Vector2 min, PieceView pv, Vector3 c, float r, int part, uint rgb, int edge)
+    {
+        var fr = _frame!;
+        float r2 = r * r;
+        int fw = fr.W, fh = fr.H, drawn = 0;
+        bool pick = _pick.Length == fw * fh;
+        for (int j = 0; j < pv.P.Count && drawn < 8000; j++)
+        {
+            if (part >= 0 && pv.Where[j].part != part) continue;
+            float d2 = Vector3.DistanceSquared(pv.P[j], c);
+            if (d2 >= r2) continue;
+            var sp = fr.ToScreen(pv.P[j]);
+            int px = (int)sp.X, py = (int)sp.Y;
+            if (px < 0 || py < 0 || px >= fw || py >= fh) continue;
+            if (pick)
+            {
+                int id = _pick[py * fw + px], k = -2 - id;
+                if (id > -2 || k >= pv.P.Count || Vector3.DistanceSquared(pv.P[k], c) > r2 * 1.4f) continue;
+            }
+            float f = Stroke.Fall(d2 / r2, edge);
+            if (f < 0.03f) continue;
+            uint a = (uint)(50 + 205 * f);
+            var at = min + sp;
+            dl.AddRectFilled(at - new Vector2(1.5f), at + new Vector2(1.5f), (a << 24) | rgb);
+            drawn++;
         }
     }
 
@@ -746,7 +913,7 @@ public sealed class BodyView : IDisposable
         var fr = _frame!;
         var mouse = ImGui.GetMousePos();
         var dl = ImGui.GetWindowDrawList();
-        float rpx = BrushCm / 100f * fr.PxPerM;
+        float rpx = BrushCm / 100f * fr.PxPerM;     // (worked out again after the size keys)
         // a grab in progress follows the mouse until the button comes up
         if (_grab != null)
         {
@@ -775,16 +942,39 @@ public sealed class BodyView : IDisposable
         var pv = _piece;
         int i = -2 - id;
         bool onPiece = id <= -2 && pv != null && i < pv.P.Count;
+        // 0.2.47: quick keys over the picture
+        if (ImGui.IsKeyPressed(ImGuiKey.LeftBracket)) BrushCm = Math.Clamp(BrushCm / 1.15f, 0.3f, 15f);
+        if (ImGui.IsKeyPressed(ImGuiKey.RightBracket)) BrushCm = Math.Clamp(BrushCm * 1.15f, 0.3f, 15f);
+        if (ImGui.GetIO().KeyCtrl && ImGui.IsKeyPressed(ImGuiKey.Z)) { if (Using == Tool.Cut) s.UndoCut(); else UndoStroke(s); }
+        rpx = BrushCm / 100f * fr.PxPerM;
         dl.AddCircle(mouse, rpx, onPiece ? 0xFF40C0FFu : 0x8080808Fu, 40, 1.5f);
         if (!onPiece) { ImGui.SetTooltip("Brush on the piece"); return; }
+        // 0.2.47: what it will touch, lit up (and the other side's spot with Mirror on); whole-strand picks show the ring only
+        bool strandPick = (Using == Tool.Select && SelectWhole) || (Using == Tool.Cut && CutWhole) ;
+        if (!strandPick)
+        {
+            int gp = BrushPartOnly ? (selected >= 0 ? selected : pv!.Where[i].part) : -1;
+            uint rgb = Using switch { Tool.Cut => 0x4040FFu, Tool.Select => 0xFF80FFu, Tool.PullIn => 0xFFA040u, _ => 0x40A0FFu };
+            int edge = Using is Tool.Select or Tool.Cut ? 1 : BrushEdge;
+            float r = BrushCm / 100f;
+            if (edge == 3) { r *= Stroke.SofterReach; dl.AddCircle(mouse, rpx * Stroke.SofterReach, 0x5040C0FFu, 48, 1f); }
+            Glow(dl, min, pv!, pv!.P[i], r, gp, rgb, edge);
+            if (BrushMirror && MathF.Abs(pv.P[i].X) > r * 0.25f)
+            {
+                var mc = new Vector3(-pv.P[i].X, pv.P[i].Y, pv.P[i].Z);
+                Glow(dl, min, pv, mc, r, gp, rgb, edge);
+                var ms = min + fr.ToScreen(mc);
+                dl.AddCircle(ms, rpx, 0x9040C0FFu, 40, 1.2f);
+            }
+        }
         // 0.2.14: the shape brushes never move skin; over skin they still move the cloth around it
-        if (Using is Tool.Grab or Tool.PushOut or Tool.PullIn or Tool.FixClip or Tool.SmoothShape && SkinPart(s, pv!.Where[i].part))
+        if (Using is Tool.Grab or Tool.MoveStrand or Tool.PushOut or Tool.PullIn or Tool.FixClip or Tool.SmoothShape && SkinPart(s, pv!.Where[i].part))
             ImGui.SetTooltip("That's skin: it stays put. Only the clothes under the brush move.");
         var toView = PieceToView(charSpace, i);
         Matrix4x4.Invert(toView, out var toPiece);
         var center = Vector3.Transform(pv!.P[i], toPiece);
         int part = BrushPartOnly ? (selected >= 0 ? selected : pv.Where[i].part) : -1;
-        var stroke = new Stroke { Center = center, Radius = BrushCm / 100f, Strength = BrushStrength, Part = part };
+        var stroke = new Stroke { Center = center, Radius = BrushCm / 100f, Strength = BrushStrength, Part = part, Edge = BrushEdge };
         bool click = ImGui.IsMouseClicked(ImGuiMouseButton.Left);
         if (Using == Tool.Paint && click && s.WorkRig is { } prig)
         {
@@ -792,11 +982,36 @@ public sealed class BodyView : IDisposable
             string? pick = ImGui.GetIO().KeyCtrl ? MostOn(pv.W[i], prig) : null;
             if (pick != null) { PaintBone = pick; _note = ""; return; }
         }
-        if (Using == Tool.Grab)
+        if (Using == Tool.Select)
+        {
+            bool off = ImGui.GetIO().KeyShift;
+            ImGui.SetTooltip(off ? "Shift+click: take this off the selection" : SelectWhole ? "Click: select this strand" : "Click: select what's inside the brush");
+            if (click && !s.MergeBusy)
+            {
+                var (sp, sv) = pv.Where[i];
+                s.SelectAt(sp, sv, SelectWhole ? 0f : BrushCm / 100f, off);
+                if (BrushMirror)
+                {
+                    // the point nearest the mirrored spot, on any part
+                    var want = new Vector3(-pv.P[i].X, pv.P[i].Y, pv.P[i].Z);
+                    int best = -1; float bd = 0.0004f;
+                    for (int j = 0; j < pv.P.Count; j++) { float d = Vector3.DistanceSquared(pv.P[j], want); if (d < bd) { bd = d; best = j; } }
+                    if (best >= 0 && best != i) { var (mp, mv) = pv.Where[best]; s.SelectAt(mp, mv, SelectWhole ? 0f : BrushCm / 100f, off); }
+                }
+            }
+            return;
+        }
+        if (Using == Tool.Cut)
+        {
+            ImGui.SetTooltip(CutWhole ? "Click: take this strand away" : "Click: take away what's inside the brush");
+            if (click && !s.MergeBusy) s.AddCut(new HairMashup.CutMark(center, BrushCm / 100f, CutWhole), BrushMirror);
+            return;
+        }
+        if (Using is Tool.Grab or Tool.MoveStrand)
         {
             if (click)
             {
-                stroke.Kind = StrokeKind.Grab;
+                stroke.Kind = Using == Tool.MoveStrand ? StrokeKind.Strand : StrokeKind.Grab;
                 _grab = stroke; _grabFrom = mouse; _grabUndo = toPiece;
                 s.Edit.Strokes.Add(stroke);
                 _grabMirror = BrushMirror ? stroke.MirroredCopy() : null;
@@ -813,8 +1028,8 @@ public sealed class BodyView : IDisposable
         _stamping = true; _lastStamp = mouse; _lastStampAt = DateTime.Now;
         switch (Using)
         {
-            case Tool.PushOut: stroke.Kind = StrokeKind.Push; stroke.Amount = 0.001f; break;
-            case Tool.PullIn: stroke.Kind = StrokeKind.Push; stroke.Amount = -0.001f; break;
+            case Tool.PushOut: stroke.Kind = StrokeKind.Push; stroke.Amount = Math.Clamp(BrushCm * 0.0015f, 0.001f, 0.005f); break;
+            case Tool.PullIn: stroke.Kind = StrokeKind.Push; stroke.Amount = -Math.Clamp(BrushCm * 0.0015f, 0.001f, 0.005f); break;
             case Tool.FixClip: stroke.Kind = StrokeKind.FixClip; stroke.Amount = 0.0015f; stroke.Soft = SoftCm / 100f; break;
             case Tool.SmoothShape: stroke.Kind = StrokeKind.SmoothShape; break;
             case Tool.MatchSkin: stroke.Kind = StrokeKind.CopySkin; break;
@@ -843,7 +1058,7 @@ public sealed class BodyView : IDisposable
         if (PaintBone.Length > 0 && PaintBone != "j_kao" && !names.Contains(PaintBone)) PaintBone = "";
         if (PaintBone.Length == 0 && names.Count > 0) PaintBone = names[0];
         string Label(string n) => n == "j_kao" ? "Head (stiff)" : MainWindow.Short(n);
-        ImGui.SetNextItemWidth(200);
+        ImGui.SetNextItemWidth(200 * ImGuiHelpers.GlobalScale);
         if (ImGui.BeginCombo("Paint on##vpb", PaintBone.Length > 0 ? Label(PaintBone) : "(no hair bones)"))
         {
             foreach (var n in names.Append("j_kao"))
@@ -976,7 +1191,9 @@ public sealed class BodyView : IDisposable
         var area = mode is ViewMode.Place or ViewMode.HairSway or ViewMode.HairGroups ? null : Area; bool zoom = FitPiece;
         bool apart = mode == ViewMode.HairGroups && PullApart;
         var donors = _p.Donors;
-        var extras = charSpace ? donors.Models.Values.Where(m => ShowHair || m.Kind != "hair").Select(m => m.Surface).ToList() : null;
+        var extras = charSpace ? donors.Models.Values.Where(m => DonorSet.IsGear(m.Kind) ? ShowClothes : m.Kind == "hair" ? ShowHair : ShowFace)
+                                                     .Select(m => m.Surface).ToList() : null;
+        bool drawBody = ShowBody;
         var bend = charSpace ? donors.Bender(pieceRace, donors.CharRace) : null;
         string bodyRace = _p.BodyRaces.FirstOrDefault() ?? "";
         Task.Run(() =>
@@ -1018,7 +1235,18 @@ public sealed class BodyView : IDisposable
                     }
                 }
                 float[]? vals = mode == ViewMode.BodyPhysics ? WeightView.BodyPhysics(body, phys.Loaded ? phys.Areas : null, phys.Simulated, area) : null;
-                var img = WeightView.Render(shownBody, vals, piece, mode, cam, w, h, out var pick, out var frame, zoom, ss, extras, selected, swayOn: focus);
+                if (piece != null)
+                {
+                    var ms = _markSnap;
+                    if (ms == null) piece.Marked = null;
+                    else
+                    {
+                        var mk = new bool[piece.P.Count];
+                        for (int i = 0; i < mk.Length; i++) { var (pt, vx) = piece.Where[i]; mk[i] = ms.TryGetValue(pt, out var hs) && hs.Contains(vx); }
+                        piece.Marked = mk;
+                    }
+                }
+                var img = WeightView.Render(shownBody, vals, piece, mode, cam, w, h, out var pick, out var frame, zoom, ss, extras, selected, swayOn: focus, others: Others, drawBody: drawBody);
                 _p.Framework.RunOnFrameworkThread(() =>
                 {
                     var old = _tex;

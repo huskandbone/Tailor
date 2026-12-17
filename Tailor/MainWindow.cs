@@ -104,7 +104,7 @@ public sealed class MainWindow : Window
     readonly SizeTab _size;
 
     /// <summary>Frees what the tabs hold (the Size tab's before and after pictures).</summary>
-    public void Dispose() => _size.Dispose();
+    public void Dispose() { _size.Dispose(); _pickPic.Dispose(); }
 
     public MainWindow(Plugin p) : base("Tailor###TailorMain")
     {
@@ -570,12 +570,12 @@ public sealed class MainWindow : Window
     void DrawDressUp()
     {
         float left = 256 * S;
-        if (ImGui.BeginChild("##outfit", new Vector2(left, 0), true)) DrawOutfit();
+        if (ImGui.BeginChild("##outfit", new Vector2(left, 0), true)) using (_p.Cost.Time("outfit list")) DrawOutfit();
         ImGui.EndChild();
         ImGui.SameLine();
         if (ImGui.BeginChild("##editor", new Vector2(0, 0), false))
         {
-            if (_p.Session.Item == null) DrawEmpty(); else DrawPiece();
+            if (_p.Session.Item == null) DrawEmpty(); else using (_p.Cost.Time("open piece (all)")) DrawPiece();
         }
         ImGui.EndChild();
         DrawPicker();
@@ -613,6 +613,7 @@ public sealed class MainWindow : Window
         if (Theme.IconOnly("refresh", Ico.Refresh)) { RefreshWorn(); StartToggleScan(); }
         if (ImGui.IsItemHovered()) ImGui.SetTooltip("Refresh: look again at what you're wearing.");
         if (_wornNote.Length > 0) Theme.Wrapped(_wornNote, Theme.Muted);
+        DrawProjects();
         // the pieces scroll; the two tools stay at the bottom
         float tools = ImGui.GetFrameHeightWithSpacing() * (ShowToggleFix ? 2 : 1) + 8 * S;
         ImGui.PushStyleColor(ImGuiCol.ChildBg, Vector4.Zero);
@@ -750,6 +751,76 @@ public sealed class MainWindow : Window
         ImGui.TextWrapped(text);
         ImGui.PopTextWrapPos();
         ImGui.Dummy(new Vector2(0, 3 * S));
+    }
+
+    // ------------------------------------------------------------------ 0.2.41: active projects
+    List<Core.Project> _projects = new();
+    long _projectsAt = -10000;
+    System.Threading.Tasks.Task<List<Core.Project>>? _projectsTask;     // 0.2.61: read off the game's frame
+    readonly PickPreview _pickPic = new();
+    bool _showPickPic = true;
+    string _histFor = "";
+    List<(DateTime when, string file, string note)> _hist = new();
+
+    void DrawProjects()
+    {
+        var s = _p.Session;
+        if (_projectsTask is { IsCompleted: true } pt) { if (pt.IsCompletedSuccessfully) _projects = pt.Result; _projectsTask = null; }
+        if (_projectsTask == null && Environment.TickCount64 - _projectsAt > 3000)
+        {
+            var store = s.Projects;
+            _projectsAt = Environment.TickCount64;
+            _projectsTask = System.Threading.Tasks.Task.Run(() => store.All());
+        }
+        if (_projects.Count == 0) return;
+        ImGui.SetNextItemOpen(true, ImGuiCond.Once);
+        if (!ImGui.TreeNode($"Projects ({_projects.Count})###projs")) return;
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Work on a piece is kept here a moment after each change - closing it, a new Tailor, or the game closing doesn't lose it.");
+        Core.Project? open = null; string? drop = null;
+        foreach (var pr in _projects.Take(8))
+        {
+            ImGui.PushID(pr.Id);
+            bool isOpen = s.Item != null && Core.Project.KeyOf(s.Item.ModDir, s.Item.RelPath) == pr.Key;
+            if (ImGui.SmallButton(isOpen ? "Open now" : "Open")) open = pr;
+            ImGui.SameLine();
+            ImGui.TextColored(isOpen ? Theme.Gold : Theme.Cream, pr.ModName.Length > 26 ? pr.ModName[..25] + "..." : pr.ModName);
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip($"{pr.Label}\n{pr.Summary}\nLast change {pr.Changed.ToLocalTime():d MMM HH:mm}" +
+                                 (pr.SavedTo is { } st ? $"\nSaved as \"{pr.SavedWhere}\" {st.ToLocalTime():d MMM HH:mm}" : "\nNot saved into a mod yet"));
+            ImGui.SameLine();
+            ImGui.TextDisabled($"{pr.Changed.ToLocalTime():HH:mm}" + (pr.SavedTo != null ? " saved" : ""));
+            ImGui.SameLine();
+            bool showH = _histFor == pr.Id;
+            if (ImGui.SmallButton(showH ? "earlier v" : "earlier >")) { _histFor = showH ? "" : pr.Id; _hist = showH ? new() : s.Projects.History(pr.Id); }
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Earlier copies of this work: one a minute while you work, and one right before Clear or Reset.");
+            ImGui.SameLine();
+            if (ImGui.SmallButton("x")) drop = pr.Id;
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Forget this project (the mods aren't touched; its earlier copies stay a while).");
+            if (showH)
+            {
+                ImGui.Indent();
+                if (_hist.Count == 0) ImGui.TextDisabled("No earlier copies yet.");
+                foreach (var (when, file, note) in _hist.Take(15))
+                {
+                    ImGui.PushID(file);
+                    if (ImGui.SmallButton("Open this one") && s.Projects.ReadFile(file) is { } old) open = old;
+                    ImGui.SameLine();
+                    ImGui.TextDisabled($"{when.ToLocalTime():d MMM HH:mm:ss}  {note}");
+                    ImGui.PopID();
+                }
+                ImGui.Unindent();
+            }
+            ImGui.PopID();
+        }
+        if (_projects.Count > 8) ImGui.TextDisabled($"and {_projects.Count - 8} older");
+        if (s.ProjectNote.Length > 0 && s.Item == null) Theme.Wrapped(s.ProjectNote, Theme.Peach);
+        ImGui.TreePop();
+        if (drop != null) { s.Projects.Remove(drop); _projectsAt = -10000; }
+        if (open != null && (open.FromHistory || !(s.Item != null && Core.Project.KeyOf(s.Item.ModDir, s.Item.RelPath) == open.Key && s.ProjectWaiting == null)))
+        {
+            s.OpenProject(open, _worn);
+            _bp = null; _bpFor = ""; _bpNote = ""; _piece = -1;
+        }
     }
 
     void OpenPiece(WornModel w)
@@ -898,6 +969,17 @@ public sealed class MainWindow : Window
         else ImGui.TextDisabled(item.RelPath);
         ImGui.EndGroup();
         ImGui.Dummy(new Vector2(0, 2 * S));
+        // 0.2.41: work kept on this piece from before
+        if (s.ProjectWaiting is { } pw)
+        {
+            Theme.Wrapped($"You have work on this piece from {pw.Changed.ToLocalTime():d MMM HH:mm}: {pw.Summary}." +
+                          (pw.SavedTo != null ? $" (Saved as \"{pw.SavedWhere}\".)" : "") + " Changes aren't kept until you choose.", Theme.Gold);
+            if (Theme.SoftButton(Ico.Star, "Pick it up##pjup")) s.PickUpWaiting(true);
+            ImGui.SameLine();
+            if (ImGui.SmallButton("Start fresh##pjnew")) s.PickUpWaiting(false);
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Your next change starts this piece's project again (the old one is replaced).");
+        }
+        if (s.ProjectNote.Length > 0) Theme.Wrapped(s.ProjectNote, s.ProjectNote.StartsWith("Picked") ? Theme.Mint : Theme.Peach);
         if (!hairy && _p.Body != null && !_p.BodyLoading && item.Race.Length > 0 && _p.BodyRaces.Count > 0 && !_p.BodyRaces.Contains(item.Race))
             Theme.Wrapped($"This piece is for {item.Race}; the body is {string.Join("/", _p.BodyRaces)} - weights may land off.", Theme.Peach);
         // live preview, compare, body view, close
@@ -912,12 +994,14 @@ public sealed class MainWindow : Window
         Theme.Flow(Theme.ButtonWidth("Close piece"));
         if (Theme.SoftButton(Ico.Close, "Close piece")) { s.Close(); _stranded = false; RefreshWorn(); return; }
         if (ImGui.IsItemHovered()) ImGui.SetTooltip("Close the piece. Anything not saved is thrown away.");
+        DrawWearHair(s);
         ImGui.Spacing();
         DrawStranded(s);
 
         // its tabs: the one this kind of piece is usually edited on comes first
         var tabs = new List<(string key, string label, Ico icon)>();
         if (hairy) tabs.Add(("hair", "Hair / Hats", slot == "Hair" ? Ico.Hair : Ico.Hat));
+        if (slot == "Hair" || s.IsGear) tabs.Add(("mashup", "Mashup", Ico.Scissors));      // 0.2.43: clothing too
         if (clothes) tabs.Add(("jiggle", "Jiggle", Ico.Jelly));
         if (slot is "Chest" or "Legs") tabs.Add(("refit", "Refit", Ico.Tape));
         tabs.Add(("edits", "Edits", Ico.Move));
@@ -929,16 +1013,22 @@ public sealed class MainWindow : Window
         float footer = ImGui.GetFrameHeightWithSpacing() * 2.4f + ImGui.GetTextLineHeightWithSpacing() * 2f;
         if (ImGui.BeginChild("##sub" + _sub, new Vector2(0, -footer), false))
         {
+            using (_p.Cost.Time("sub " + _sub))
             switch (_sub)
             {
                 case "hair": DrawHairHats(s, item); break;
                 case "jiggle": DrawBreastPhysics(item); DrawJiggle(s); break;
                 case "refit": DrawRefit(s); break;
-                default: DrawBrushes(s); DrawShape(s); DrawAddPieces(s); break;
+                case "mashup": DrawMashup(s); break;
+                default:
+                    using (_p.Cost.Time("edits: brushes")) DrawBrushes(s);
+                    using (_p.Cost.Time("edits: move, size, weights")) DrawShape(s);
+                    using (_p.Cost.Time("edits: add pieces")) DrawAddPieces(s);
+                    break;
             }
         }
         ImGui.EndChild();
-        DrawFooter(s, item);
+        using (_p.Cost.Time("footer")) DrawFooter(s, item);
     }
 
     void DrawFooter(Session s, WornModel item)
@@ -957,15 +1047,43 @@ public sealed class MainWindow : Window
         if (s.Last != null && s.Last.Report.Count > 0 && ImGui.IsItemHovered()) ImGui.SetTooltip(string.Join("\n", s.Last.Report));
         ImGui.Spacing();
         if (Theme.BigButton(Ico.Needle, "Save into mod", !s.Busy)) _confirmSave = true;
-        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled)) ImGui.SetTooltip($"Writes the edited piece into {item.ModName}. The file as it is now is backed up first (Backups tab).");
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            ImGui.SetTooltip(s.IsMashup ? $"A mashup: saves it as a new mod (the next version). {item.ModName} stays as it is."
+                                        : $"Writes the edited piece into {item.ModName}. The file as it is now is backed up first (Backups tab).");
         ImGui.SameLine();
         ImGui.SetCursorPosY(ImGui.GetCursorPosY() + 3 * S);
-        if (Theme.SoftButton(Ico.Undo, "Reset all edits")) { s.Edit = new EditSettings { Slot = item.SlotName }; s.Changed(); }
+        if (Theme.SoftButton(Ico.Undo, "Reset all edits")) { s.KeepCopy("before Reset all edits"); s.Edit = new EditSettings { Slot = item.SlotName }; s.Changed(); }
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Your work is kept first: Projects > earlier copies brings it back.");
         if (ImGui.IsItemHovered()) ImGui.SetTooltip("Every tab's edits back to none (the piece as it is in the mod).");
+        if (s.IsMashup && s.MashNote.Length > 0) Theme.Wrapped(s.MashNote, s.MashNote.StartsWith("Made") ? Theme.Mint : Theme.Peach);
         if (_confirmSave) { ImGui.OpenPopup("Save?###savepop"); _confirmSave = false; }
         bool open = true;
         if (ImGui.BeginPopupModal("Save?###savepop", ref open, ImGuiWindowFlags.AlwaysAutoResize))
         {
+            if (s.IsMashup)
+            {
+                // 0.2.40: a mashup goes into a new mod (the next version), never over the hair it was made from
+                if (_mashName.Length == 0) { string bn = HairMashup.BaseName(item.ModName); _mashName = bn.EndsWith("mashup", StringComparison.OrdinalIgnoreCase) ? bn : bn + " mashup"; }
+                RefreshNextVersion();
+                var nv = _next;
+                Theme.IconText(Ico.Star, $"Save this mashup as \"{nv.name}\"?", null, Theme.Cream);
+                Theme.Wrapped($"A new mod{(nv.version > 1 ? ", the next version - the earlier ones stay" : "")}. {item.ModName} stays as it is.", Theme.Muted);
+                Theme.Check($"Turn it on in place of {item.ModName}##svswap", ref _mashSwap);
+                ImGui.Spacing();
+                if (Theme.BigButton(Ico.Star, "Save as a new mod##svnew")) { s.SaveAsNewMod(_mashName, _mashSwap); ImGui.CloseCurrentPopup(); }
+                ImGui.SameLine();
+                ImGui.SetCursorPosY(ImGui.GetCursorPosY() + 3 * S);
+                if (Theme.SoftButton(Ico.Close, "Cancel##svc")) ImGui.CloseCurrentPopup();
+                ImGui.Spacing();
+                if (ImGui.TreeNode($"Write it into {item.ModName} instead##svover"))
+                {
+                    Theme.Wrapped($"This changes {item.ModName} itself (it's backed up first - Backups tab).", Theme.Peach);
+                    if (ImGui.SmallButton($"Write into {item.ModName}##svwr")) { s.Save(); ImGui.CloseCurrentPopup(); }
+                    ImGui.TreePop();
+                }
+                ImGui.EndPopup();
+                return;
+            }
             Theme.IconText(Ico.Needle, $"Write this into {item.ModName}?", null, Theme.Cream);
             ImGui.TextDisabled(item.RelPath);
             ImGui.Text("The file as it is now is backed up first - the Backups tab puts it back.");
@@ -1115,7 +1233,7 @@ public sealed class MainWindow : Window
         {
             picked = current;
             bool changed = false;
-            ImGui.SetNextItemWidth(360);
+            ImGui.SetNextItemWidth(360 * ImGuiHelpers.GlobalScale);
             string shown = current.Length == 0 ? (allowNone ? "Don't refit" : "(pick)") : LabelOf(current);
             if (ImGui.BeginCombo(id, shown, ImGuiComboFlags.HeightLarge))
             {
@@ -1207,7 +1325,7 @@ public sealed class MainWindow : Window
         if (ImGui.BeginPopup("##addbody"))
         {
             ImGui.TextDisabled("Pick a body mod (it's only read, never changed).");
-            ImGui.SetNextItemWidth(380);
+            ImGui.SetNextItemWidth(380 * ImGuiHelpers.GlobalScale);
             ImGui.InputTextWithHint("##obsearch", "Search your mods: tbse, w25, bibo ...", ref _bodySearch, 64);
             if (ImGui.BeginChild("##oblist", new Vector2(380, 260), true))
             {
@@ -1329,7 +1447,7 @@ public sealed class MainWindow : Window
         int wi = Array.FindIndex(sources, x => x.src == whole);
         if (Theme.Segmented("hw", sources.Select(x => x.label).ToArray(), ref wi, sources.Select(x => x.tip).ToArray())) { w.Source = sources[wi].src; changed = true; }
         float sway = w.Sway * 100f;
-        ImGui.SetNextItemWidth(260);
+        ImGui.SetNextItemWidth(260 * ImGuiHelpers.GlobalScale);
         if (Theme.SliderFloat("Sway##hsw", ref sway, 0, 200, "%.0f%%")) { w.Sway = Math.Clamp(sway / 100f, 0f, 2f); changed = true; }
         if (ImGui.IsItemHovered()) ImGui.SetTooltip("How much of the hair rides its hair bones: 100% = as the weights are, less = stiffer (onto your head),\n" +
                                                     "more = swings more (taken from the head). Too much sway: lower it. A bit stiff: raise it.\nStiff all over (nothing sways): Made fresh.");
@@ -1349,24 +1467,37 @@ public sealed class MainWindow : Window
             if (h.Bands)
             {
                 float bl = h.BlendMm / 10f;
-                ImGui.SetNextItemWidth(200);
+                ImGui.SetNextItemWidth(200 * ImGuiHelpers.GlobalScale);
                 if (Theme.SliderFloat("Blend (cm)##hbl", ref bl, 0, 20, "%.1f")) { h.BlendMm = bl * 10f; changed = true; }
                 if (ImGui.IsItemHovered()) ImGui.SetTooltip("How far each bone's band reaches into its neighbours' - more = softer bends between bones.");
             }
+            // 0.2.23: starting points from measured examples
+            ImGui.TextDisabled("Start from:");
+            ImGui.SameLine();
+            if (ImGui.RadioButton("Long hair##hlong", !h.IsShort)) { h.UseLong(); changed = true; }
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Each lock loosens soon below where its bones start, the ends riding them completely.");
+            ImGui.SameLine();
+            if (ImGui.RadioButton("Short hair##hshort", h.IsShort)) { h.UseShort(); changed = true; }
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Like short hair that moves well: the crown stays with your head, only the ends from the chin to the\n" +
+                                                        "neck sway - about 60% at the back, less in front. Tailor starts short hair here.");
             float st = h.StiffMm / 10f, lo = h.LoosenMm / 10f, ends = h.EndsFree * 100f, cv = h.Curve; int sm = h.Smooth;
-            ImGui.SetNextItemWidth(200);
+            ImGui.SetNextItemWidth(200 * ImGuiHelpers.GlobalScale);
             if (Theme.SliderFloat("Stiff at the root (cm)##hst", ref st, 0, 15, "%.1f")) { h.StiffMm = st * 10f; changed = true; }
             if (ImGui.IsItemHovered()) ImGui.SetTooltip("Each lock stays on your head this far down from where its bones start.");
-            ImGui.SetNextItemWidth(200);
+            ImGui.SetNextItemWidth(200 * ImGuiHelpers.GlobalScale);
             if (Theme.SliderFloat("Loosens over (cm)##hlo", ref lo, 1, 40, "%.1f")) { h.LoosenMm = lo * 10f; changed = true; }
             if (ImGui.IsItemHovered()) ImGui.SetTooltip("Then it eases onto its bones over this far - short = a hinge, long = a gentle bend.");
-            ImGui.SetNextItemWidth(200);
+            ImGui.SetNextItemWidth(200 * ImGuiHelpers.GlobalScale);
             if (Theme.SliderFloat("Hold the top##hcv", ref cv, 0.5f, 3f, "%.2f")) { h.Curve = cv; changed = true; }
             if (ImGui.IsItemHovered()) ImGui.SetTooltip("Over 1: the top of each lock stays still longer, then the ends swing. Under 1: it loosens early.");
-            ImGui.SetNextItemWidth(200);
+            ImGui.SetNextItemWidth(200 * ImGuiHelpers.GlobalScale);
             if (Theme.SliderFloat("Ends free##hef", ref ends, 20, 100, "%.0f%%")) { h.EndsFree = ends / 100f; changed = true; }
             if (ImGui.IsItemHovered()) ImGui.SetTooltip("How freely the very ends ride their bones (100% = completely).");
-            ImGui.SetNextItemWidth(200);
+            float ff = h.FrontFree * 100f;
+            ImGui.SetNextItemWidth(200 * ImGuiHelpers.GlobalScale);
+            if (Theme.SliderFloat("Front free##hff", ref ff, 20, 100, "%.0f%%")) { h.FrontFree = ff / 100f; changed = true; }
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip("The hair in front of your face and chest, against the rest (100% = as free as the back).");
+            ImGui.SetNextItemWidth(200 * ImGuiHelpers.GlobalScale);
             if (Theme.SliderInt("Smoothing##hsm", ref sm, 0, 8)) { h.Smooth = sm; changed = true; }
             if (ImGui.IsItemHovered()) ImGui.SetTooltip("Passes evening each point out with its neighbours - more = softer changes, fewer kinks.");
             DrawBoneHair(s, h, m, ref changed);
@@ -1381,7 +1512,7 @@ public sealed class MainWindow : Window
         Theme.Section(Ico.Puzzle, "One part");
         var lod = m?.LodMeshes(0).ToList() ?? new List<int>();
         string PartName(int k) => k < 0 || m == null || k >= lod.Count ? "Whole hair" : $"Part {k + 1} - {(m.Meshes[lod[k]].MaterialIndex < m.MaterialNames.Count ? Path.GetFileNameWithoutExtension(m.MaterialNames[m.Meshes[lod[k]].MaterialIndex]) : "?")}";
-        ImGui.SetNextItemWidth(320);
+        ImGui.SetNextItemWidth(320 * ImGuiHelpers.GlobalScale);
         if (ImGui.BeginCombo("One part##hpart", PartName(_piece)))
         {
             for (int k = -1; k < lod.Count; k++) if (ImGui.Selectable(PartName(k), k == _piece)) _piece = k;
@@ -1400,7 +1531,7 @@ public sealed class MainWindow : Window
                 if (ImGui.IsItemHovered()) ImGui.SetTooltip(tip);
             }
             float ps = e.Sway * 100f;
-            ImGui.SetNextItemWidth(260);
+            ImGui.SetNextItemWidth(260 * ImGuiHelpers.GlobalScale);
             if (Theme.SliderFloat("Sway on this part##hpsw", ref ps, 0, 200, "%.0f%%")) { e.Sway = Math.Clamp(ps / 100f, 0f, 2f); changed = true; }
             if (ImGui.IsItemHovered()) ImGui.SetTooltip("On top of the whole hair's Sway. 0% = this part stays on your head (bows, clips, the scalp).");
         }
@@ -1477,10 +1608,109 @@ public sealed class MainWindow : Window
         if (s.SwapNote.Length > 0) { ImGui.Spacing(); Theme.Wrapped(s.SwapNote, s.SwapOk ? Theme.Mint : Theme.Peach); }
     }
 
+    /// <summary>0.2.25: pick a skeleton - the ways that suit this hair, best first, each with why - then clean up its weights.</summary>
+    void DrawAdvice(Session s)
+    {
+        s.LookAtHair();
+        if (s.Advice is not { } a) { ImGui.TextDisabled("Looking at this hair..."); return; }
+        if (!ImGui.TreeNodeEx("Suggested for this hair##hadv", ImGuiTreeNodeFlags.DefaultOpen)) return;
+        var b = s.Bones;
+        string Pct(float x) => $"{MathF.Round(x * 100):0}%";
+        string own = a.OwnSkels.Count > 0 ? string.Join(", ", a.OwnSkels.Select(n => $"h{n:D4}")) : "";
+        var rows = new List<(Session.Pick k, int skel, string label, string why, bool on)>();
+        // rule: hair whose bones already move well stays as it is
+        if (a.MovesWell)
+            rows.Add((Session.Pick.AsIs, 0, "Leave it as it is", $"Its front and back already ride bones that move ({own}), and its mod loads them.", !s.BonesOn));
+        if (a.Long && a.BackRidesOwn)
+            rows.Add((Session.Pick.HeldFront, 0, "Held, only the front",
+                $"Its back already swings on its own bones ({own}){(a.OwnLoaded ? "" : ", which its mod doesn't load yet - this loads them")}. " +
+                (a.FrontSway >= 0 ? $"Its front sways {Pct(a.FrontSway)} from the chin down" + (a.FrontOnBody > 0.3f ? ", much of it on the body's front hair bones, which barely swing." : ".") : "") +
+                " The front goes on the side hair bones, like a held twintail; the back stays exactly as made.",
+                s.BonesOn && b.OnHeld && s.Edit.Hair.HeldFrontOnly));
+        if (a.Long)
+            rows.Add((Session.Pick.Held, 0, "Held", "Long hair: every lock that hangs down goes on the game's long hair bones and keeps its curve; the crown stays on your head.",
+                s.BonesOn && b.OnHeld && !s.Edit.Hair.HeldFrontOnly));
+        var fits = s.GameFits;
+        foreach (var g in s.RankedGameSkels().Where(g => g.skel != HeldHair.Skel).Take(2))
+        {
+            string fit = fits != null && fits.TryGetValue(g.skel, out var f) ? $"Its locks reach {Pct(f.Cover)} of the hair that should sway. " : "";
+            rows.Add((Session.Pick.Game, g.skel, $"Hairstyle {g.sets.FirstOrDefault()}'s skeleton (h{g.skel:D4})",
+                fit + (a.Long ? "The game's own bones and physics, as they are." : "Short hair: only the ends below the chin sway, like your short examples."),
+                s.BonesOn && b.Game && !b.Held && b.GameSkel == g.skel));
+        }
+        rows.Add((Session.Pick.Auto, 0, "New bones down each lock", "For hair shaped unlike any game hairstyle: Tailor finds its locks and makes bones and physics for them.",
+            s.BonesOn && !b.Game && !b.Manual));
+        // the first is the suggestion (a short hair: its best game skeleton)
+        int best = a.Long ? 0 : rows.FindIndex(r => r.k == Session.Pick.Game) is var gi && gi >= 0 ? gi : 0;
+        for (int i = 0; i < rows.Count; i++)
+        {
+            var r = rows[i];
+            ImGui.PushID($"adv{i}");
+            if (r.on) Theme.IconText(Ico.Check, r.label + (i == best ? "  (suggested)" : ""), Theme.Mint, Theme.Cream);
+            else if (Theme.SoftButton(i == best ? Ico.Star : r.k switch { Session.Pick.Game => Ico.Game, Session.Pick.Auto => Ico.Wand, Session.Pick.AsIs => Ico.Check, _ => Ico.Star },
+                         r.label + (i == best ? "  (suggested)" : "")))
+            { s.UsePick(r.k, r.skel); if (r.k != Session.Pick.AsIs) ShowBones(); }
+            ImGui.Indent();
+            Theme.Wrapped(r.why, Theme.Muted);
+            ImGui.Unindent();
+            ImGui.PopID();
+        }
+        DrawCleanup(s, a);
+        ImGui.TreePop();
+        ImGui.Spacing();
+    }
+
+    /// <summary>0.2.25: the clean-up rules, and how much of the hair sways where, before and after.</summary>
+    void DrawCleanup(Session s, HairAdvice a)
+    {
+        ImGui.Spacing();
+        var c = s.Edit.Hair.Clean ??= new HairClean();
+        bool changed = false;
+        if (!c.Any)
+        {
+            if (Theme.SoftButton(Ico.Broom, "Clean up the weights##hclean")) { s.Edit.Hair.Clean = a.Needs(); if (!s.Edit.Hair.Clean.Any) s.Edit.Hair.Clean.Sides = true; changed = true; }
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip("Puts the rules your good hairs follow on this hair's weights, only where it's off:\n" +
+                                 "long hair - the front free of your head by the upper chest, the back's tips riding their bones completely,\n" +
+                                 "each strand on its own side; short hair - the crown stays on your head, only the ends sway.");
+        }
+        else
+        {
+            Theme.IconText(Ico.Broom, "Cleaning up the weights:", Theme.Mint, Theme.Cream);
+            ImGui.SameLine();
+            if (ImGui.SmallButton("Stop##hcleanoff")) { s.Edit.Hair.Clean = new HairClean(); changed = true; }
+            void Rule(string label, ref bool v, string tip) { bool x = v; if (Theme.Check(label, ref x)) { v = x; changed = true; } if (ImGui.IsItemHovered()) ImGui.SetTooltip(tip); }
+            if (!c.Short)
+            {
+                Rule("Front free of the head##hcf", ref c.Front, "Below the chin, the front leaves your head onto the bones it rides - all of it by the upper chest.");
+                ImGui.SameLine();
+                Rule("Back's tips free##hcb", ref c.Back, "The back leaves your head as it hangs - its tips riding their bones completely.");
+                ImGui.SameLine();
+                Rule("Own side##hcs", ref c.Sides, "Each hanging strand rides only the bones on its own side of your head.");
+            }
+            Rule("Short hair##hch", ref c.Short, "The crown stays with your head; only the ends from the chin to the neck sway - about 60% at the back, 40% in front.");
+            if (s.Last?.HairClean is { } st)
+            {
+                string[] areas = { "Front", "Sides", "Back" }, bands = { "crown", "chin to chest", "below" };
+                for (int ar = 0; ar < 3; ar++)
+                {
+                    var parts = new List<string>();
+                    for (int bd = 0; bd < 3; bd++)
+                        if (st.Share(ar, bd) is { } sh)
+                            parts.Add(MathF.Abs(sh.after - sh.before) < 0.005f ? $"{bands[bd]} {sh.before * 100:0}%" : $"{bands[bd]} {sh.before * 100:0}% -> {sh.after * 100:0}%");
+                    if (parts.Count > 0) ImGui.TextDisabled($"{areas[ar]} sways: {string.Join(", ", parts)}");
+                }
+                ImGui.TextDisabled($"{st.Changed:N0} points changed.");
+            }
+        }
+        if (changed) { s.Changed(); if (s.BonesOn) s.UpdateBones(); }
+    }
+
     void DrawNewBones(Session s)
     {
         Theme.Section(Ico.Bone, "Bones and physics");
         DrawRidesOther(s);
+        DrawAdvice(s);
         bool on = s.BonesOn;
         if (Theme.Check("Add hair bones##hbon", ref on))
         {
@@ -1508,7 +1738,10 @@ public sealed class MainWindow : Window
         if (ImGui.SmallButton("See them in the body view##hbview")) ShowBones();
         if (ImGui.IsItemHovered()) ImGui.SetTooltip("Opens the body view on Hair: sway, with the bones drawn over the hair.");
         if (s.BonesFrom is { } from)
-            Theme.IconText(Ico.Check, $"The bones you gave this hair on {from:d MMM}, as you left them. Saving changes replaces them.", Theme.Mint, Theme.Cream);
+        {
+            if (s.AsSaved) Theme.IconText(Ico.Check, $"The bones you gave this hair on {from:d MMM}, as you left them. Saving changes replaces them.", Theme.Mint, Theme.Cream);
+            else Theme.Wrapped($"Changed from the bones you gave this hair on {from:d MMM}: saving replaces them (nothing doubles up).", Theme.Muted);
+        }
         var b = s.Bones;
         bool changed = false;
         // sliders work the bones out again once let go (not on every step of a drag)
@@ -1625,9 +1858,19 @@ public sealed class MainWindow : Window
             int all = Math.Max(1, r.HairGroups.Values.Sum(g => g.group.Length));
             string Share(HairGroup g) => $"{100f * r.HairGroups.Values.Sum(x => x.group.Count(y => y == g)) / all:0}%";
             int held = r.HairHeld;
-            if (held == 0) Theme.Wrapped("Nothing on this hair hangs down, so nothing is held. A game skeleton will suit it better, or mark the hair with the Groups brush. A game skeleton will suit it better, or mark the hair with the Groups brush.", Theme.Peach);
+            if (held == 0)
+            {
+                // 0.2.23: said plainly, with the way out (it read as if something was wrong, and saving did nothing)
+                Theme.Wrapped("Held is for long hair, and nothing on this one hangs down - so it does nothing here, and saving changes nothing. " +
+                              "Short hair goes on a game skeleton, starting from the short hair settings.", Theme.Peach);
+                if (Theme.SoftButton(Ico.Game, "Use a game skeleton##hbheldgame")) { s.UseGameBest(); s.Edit.Hair.UseShort(); s.Changed(); s.UpdateBones(); }
+            }
             else ImGui.TextWrapped($"Held in front: {Share(HairGroup.Front)} of the hair. Held behind: {Share(HairGroup.Back)}. The rest is as it was made.");
         }
+        bool fo = s.Edit.Hair.HeldFrontOnly;
+        if (Theme.Check("Only the front##hbfront", ref fo)) { s.Edit.Hair.HeldFrontOnly = fo; s.Changed(); s.UpdateBones(); }
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Only the hair hanging in front goes on the game's side hair bones. The back and the rest keep\n" +
+                                                    "exactly the weights and physics the hair came with. For hair whose back already moves well.");
         if (Theme.SoftButton(Ico.Eye, "See the groups##hbheld"))
         {
             _p.ViewWindow.Show();
@@ -1831,12 +2074,26 @@ public sealed class MainWindow : Window
         Theme.Wrapped($"Changes on top of {what}. 100% = as it is. Every lock keeps its own shapes and limits - only how lively it is changes.", Theme.Muted);
         ImGui.Spacing();
         bool changed = false;
+        // 0.2.22: which hair the sliders change - all of it, or only the locks in front / behind (on top of "All of it")
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted("Which hair");
+        ImGui.SameLine(170 * S);
+        string[] areaTips = { "Every lock.", "Only the locks that hang in front of you, on top of All of it.", "Only the locks that hang behind you, on top of All of it." };
+        string[] areaNames = { "All of it", b.Front.Any ? "Front *" : "Front", b.Back.Any ? "Back *" : "Back" };
+        Theme.Segmented("mva", areaNames, ref _moveArea, areaTips);
+        var area = _moveArea == 1 ? b.Front : _moveArea == 2 ? b.Back : null;
+        float tb = area?.Bounce ?? b.TuneBounce, ts = area?.Swing ?? b.TuneSwing, th = area?.Heavy ?? b.TuneHeavy, tw = area?.Wind ?? b.TuneWind, tsh = area?.Shape ?? b.TuneShape;
+        if (b.OnHeld && s.Edit.Hair.HeldFrontOnly)
+            ImGui.TextDisabled("Only the front is held: these change the game's bones it hangs on. The bones it came with keep their physics as they are.");
+        if (area != null) ImGui.TextDisabled(_moveArea == 1 ? "The locks in front of you, on top of All of it (100% = as All of it makes them)."
+                                                           : "The locks behind you, on top of All of it (100% = as All of it makes them).");
+        ImGui.Spacing();
         static bool Near(float a, float c) => MathF.Abs(a - c) < 0.005f;
-        int pick = Array.FindIndex(MovePresets, p => Near(p.bounce, b.TuneBounce) && Near(p.swing, b.TuneSwing) && Near(p.heavy, b.TuneHeavy) && Near(p.wind, b.TuneWind) && Near(p.shape, b.TuneShape));
+        int pick = Array.FindIndex(MovePresets, p => Near(p.bounce, tb) && Near(p.swing, ts) && Near(p.heavy, th) && Near(p.wind, tw) && Near(p.shape, tsh));
         if (Theme.Segmented("mvp", MovePresets.Select(p => p.name).ToArray(), ref pick, MovePresets.Select(p => p.tip).ToArray()))
         {
             var p = MovePresets[pick];
-            b.TuneBounce = p.bounce; b.TuneSwing = p.swing; b.TuneHeavy = p.heavy; b.TuneWind = p.wind; b.TuneShape = p.shape;
+            tb = p.bounce; ts = p.swing; th = p.heavy; tw = p.wind; tsh = p.shape;
             changed = true;
         }
         ImGui.Spacing();
@@ -1855,11 +2112,13 @@ public sealed class MainWindow : Window
             if (ImGui.IsItemHovered()) ImGui.SetTooltip(tip + "\nCtrl+click to type a number.");
             return ImGui.IsItemDeactivatedAfterEdit();
         }
-        changed |= Row(Ico.Jelly, "Bounce", ref b.TuneBounce, "How long it keeps swinging after you stop. More = bouncier (its damping is divided by this).");
-        changed |= Row(Ico.Move, "Swing", ref b.TuneSwing, "How far each bone may swing from where it was made. Less = it stays closer to its shape.");
-        changed |= Row(Ico.Leaf, "Heavy", ref b.TuneHeavy, "How hard it's pulled down. More = it falls back faster and hangs straighter.");
-        changed |= Row(Ico.Wind, "Wind", ref b.TuneWind, "How much the wind (and running) blows it about.");
-        changed |= Row(Ico.Bow, "Keeps its shape", ref b.TuneShape, "How strongly each bone springs back to the shape the hair was made in.");
+        changed |= Row(Ico.Jelly, "Bounce", ref tb, "How long it keeps swinging after you stop. More = bouncier (its damping is divided by this).");
+        changed |= Row(Ico.Move, "Swing", ref ts, "How far each bone may swing from where it was made. Less = it stays closer to its shape.");
+        changed |= Row(Ico.Leaf, "Heavy", ref th, "How hard it's pulled down. More = it falls back faster and hangs straighter.");
+        changed |= Row(Ico.Wind, "Wind", ref tw, "How much the wind (and running) blows it about.");
+        changed |= Row(Ico.Bow, "Keeps its shape", ref tsh, "How strongly each bone springs back to the shape the hair was made in.");
+        if (area != null) { area.Bounce = tb; area.Swing = ts; area.Heavy = th; area.Wind = tw; area.Shape = tsh; }
+        else { b.TuneBounce = tb; b.TuneSwing = ts; b.TuneHeavy = th; b.TuneWind = tw; b.TuneShape = tsh; }
         ChestCheck(s, b, ref changed, "mv");
         if (changed) s.UpdateBones();
         ImGui.Spacing();
@@ -1875,6 +2134,8 @@ public sealed class MainWindow : Window
         ImGui.Spacing();
         ImGui.TextDisabled("Watch it on your character: run and stop, jump, turn on the spot.");
     }
+
+    int _moveArea;       // 0.2.22: Movement's sliders change 0 all the hair, 1 the front locks, 2 the back ones
 
     // ------------------------------------------------------------------ hair: which parts hide under hats (0.1.29)
     void DrawUnderHats(Session s, MdlFile? m, ref bool changed)
@@ -2138,7 +2399,7 @@ public sealed class MainWindow : Window
     }
     readonly Dictionary<int, LockShape> _trimFrom = new();
 
-    /// <summary>0.2.3 / 0.2.4: "Keep off my body" - shapes fitted to your body (chest, upper chest, upper back, butt), for every lock.</summary>
+    /// <summary>0.2.3 / 0.2.4: "Keep off my body" - shapes fitted to your body (chest, upper chest, upper back, butt, arms), for every lock.</summary>
     void ChestCheck(Session s, HairBoneSettings b, ref bool changed, string id)
     {
         bool on = b.Chest;
@@ -2149,7 +2410,7 @@ public sealed class MainWindow : Window
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
             ImGui.SetTooltip(noBody ? "Needs your body (My body tab): the shapes are fitted to it."
                                     : "Long hair rests on your body instead of passing through it.\n" +
-                                      "Tailor fits shapes to your body - your chest, the top of your chest, your upper back and your butt -\n" +
+                                      "Tailor fits shapes to your body - your chest, the top of your chest, your upper back, your butt and your arms -\n" +
                                       "and hangs them on the bones that move those parts, so they move with your bounce.\n" +
                                       "Every lock of this hair keeps out of them. Saved in the hair's physics file.");
         if (b.Chest && s.ChestNote.Length > 0) { ImGui.SameLine(); ImGui.TextDisabled(s.ChestNote); }
@@ -2311,13 +2572,13 @@ public sealed class MainWindow : Window
         var e = s.Edit.Whole;
         bool changed = false;
         var mv = e.Move * 100f;
-        ImGui.SetNextItemWidth(300);
+        ImGui.SetNextItemWidth(300 * ImGuiHelpers.GlobalScale);
         if (ImGui.DragFloat3("Move (cm)  left / up / forward##hat", ref mv, 0.02f, -20, 20, "%.2f")) { e.Move = mv / 100f; changed = true; }
         var rt = e.Rotate;
-        ImGui.SetNextItemWidth(300);
+        ImGui.SetNextItemWidth(300 * ImGuiHelpers.GlobalScale);
         if (ImGui.DragFloat3("Turn (degrees)  tip / turn / tilt##hat", ref rt, 0.1f, -90, 90, "%.1f")) { e.Rotate = rt; changed = true; }
         float u = e.Scale.X * 100f;
-        ImGui.SetNextItemWidth(300);
+        ImGui.SetNextItemWidth(300 * ImGuiHelpers.GlobalScale);
         if (ImGui.DragFloat("Size (%)##hat", ref u, 0.1f, 50, 200, "%.1f")) { e.Scale = new Vector3(u / 100f); changed = true; }
         if (ImGui.IsItemHovered()) ImGui.SetTooltip("The same size on all sides. Different per side: Edits tab.");
         if (changed) s.Changed();
@@ -2455,23 +2716,28 @@ public sealed class MainWindow : Window
     /// <summary>0.2.4: pieces from other mods added to this one (piercings and earrings that can't be on together).</summary>
     void DrawAddPieces(Session s)
     {
-        if (!s.CanMerge) return;
+        if (!s.CanMerge || s.IsHair || s.IsGear) return;     // hair and clothing: the Mashup tab
         ImGui.Spacing();
         Theme.Section(Ico.Plus, "Add pieces from another mod");
         Theme.Wrapped("Piercings or earrings from mods that can't be on at the same time? Add their pieces to this one. Each becomes a part " +
                       "you can move above, or make follow your ears or face. Their look comes along (the other mod can stay off).", Theme.Muted);
-        if (Theme.SoftButton(Ico.Folder, "Pick a mod's pieces...")) { _pickForMerge = true; _pickOpenRequest = true; _pickNote = ""; LoadModList(); }
+        if (Theme.SoftButton(Ico.Folder, "Pick a mod's pieces...")) { _pickForMerge = true; _pickOpenRequest = true; _pickNote = ""; _pickModFilter = ""; LoadModList(); }
         if (ImGui.IsItemHovered()) ImGui.SetTooltip("Pick a mod (on or off) and one of its models, then tick the pieces to add.");
         var c = s.MergeFrom;
         if (c != null)
         {
             ImGui.TextDisabled($"{c.ModName} - {Path.GetFileName(c.RelPath)}");
             if (c.Note.Length > 0) Theme.Wrapped(c.Note, Theme.Peach);
-            foreach (var p in c.Pieces)
+            int hov = -1;
+            for (int i = 0; i < c.Pieces.Count; i++)
             {
-                bool on = c.Picked.Contains(p.Mesh);
-                if (ImGui.Checkbox($"{p.Label}##mp{p.Mesh}", ref on)) { if (on) c.Picked.Add(p.Mesh); else c.Picked.Remove(p.Mesh); }
+                bool on = c.Picked.Contains(i);
+                if (ImGui.Checkbox($"{c.Pieces[i].Label}##mp{i}", ref on)) { if (on) c.Picked.Add(i); else c.Picked.Remove(i); }
+                if (ImGui.IsItemHovered()) hov = i;
             }
+            // 0.2.53: see what's ticked before adding it
+            if (c.Model != null && _showPickPic) _pickPic.Draw(_p, c.Model, c.Pieces, c.Picked, hov, _p.Body);
+            if (ImGui.SmallButton((_showPickPic ? "Hide the picture" : "Show a picture") + "##ppicmp")) _showPickPic = !_showPickPic;
             ImGui.BeginDisabled(c.Picked.Count == 0 || s.MergeBusy);
             if (Theme.SoftButton(Ico.Plus, s.MergeBusy ? "Adding..." : $"Add {c.Picked.Count} piece(s)")) s.AddPieces();
             ImGui.EndDisabled();
@@ -2487,6 +2753,248 @@ public sealed class MainWindow : Window
             if (ImGui.SmallButton("Take them out again##mpout")) { s.RemoveAddedPieces(); _piece = -1; }
         }
         if (s.MergeNote.Length > 0) Theme.Wrapped(s.MergeNote, s.MergeNote.StartsWith("Added") || s.MergeNote.StartsWith("The added") ? Theme.Mint : Theme.Peach);
+    }
+
+    string _mashName = "";
+    (string folder, string name, int version) _next; string _nextFor = "\0"; long _nextAt;
+    System.Threading.Tasks.Task<(string folder, string name, int version)>? _nextTask;
+    /// <summary>0.2.62: the next free mashup name. The mod folder (thousands of folders) is looked at off the game's frame:
+    /// when the name changes, else every 10 s. Until it's back, the last answer shows.</summary>
+    void RefreshNextVersion()
+    {
+        if (_nextTask is { IsCompleted: true } nt) { if (nt.IsCompletedSuccessfully) _next = nt.Result; _nextTask = null; }
+        if (_nextTask != null || (_mashName == _nextFor && Environment.TickCount64 - _nextAt <= 10000)) return;
+        string dir = _p.Penumbra.ModDirectory(), nm = _mashName;
+        _nextFor = nm; _nextAt = Environment.TickCount64;
+        if (_next.name == null || _next.name.Length == 0) _next = ("", nm, 1);
+        _nextTask = System.Threading.Tasks.Task.Run(() => HairMashup.NextVersion(dir, nm));
+    }
+    bool _mashSwap = true;
+
+    /// <summary>0.2.29, hair mashups: this hair cut into sections (keep or leave out each), sections of other hairs added,
+    /// and the result saved as a new mod of its own.</summary>
+    /// <summary>0.2.34: a hair your character isn't wearing (opened from any mod, or the base of a mashup) - wear its hairstyle
+    /// for now, through Glamourer, to see it and its edits on you.</summary>
+    void DrawWearHair(Session s)
+    {
+        int h = s.HairSet;
+        if (h < 0) return;
+        if (Environment.TickCount64 - _wornHairAt > 1500) { _wornHair = _p.Glamourer.Hairstyle(out _); _wornHairAt = Environment.TickCount64; }
+        bool wearing = _p.Glamourer.WearingFor == h;
+        if (_wornHair != h && !wearing)
+        {
+            Theme.Wrapped($"Your character wears hairstyle {_wornHair}, not this one ({h}), so it doesn't show on you.", Theme.Peach);
+            if (Theme.SoftButton(Ico.Hair, $"Wear hairstyle {h} while it's open")) { s.WearOpenHair(); _wornHairAt = 0; }
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Through Glamourer, for now: closing the piece (or the button that appears) puts your hair back.");
+        }
+        else if (wearing)
+        {
+            if (Theme.SoftButton(Ico.Undo, "Put my hair back")) { s.PutHairBack(); _wornHairAt = 0; }
+        }
+        if (s.WearNote.Length > 0) Theme.Wrapped(s.WearNote, s.WearNote.StartsWith("Wearing") || s.WearNote.StartsWith("Your hair is back") ? Theme.Mint : Theme.Peach);
+    }
+    int _wornHair = -1; long _wornHairAt;
+
+    void DrawMashup(Session s)
+    {
+        var item = s.Item;
+        if (item == null || s.Model == null) return;
+        bool hairM = s.IsHair;
+        var tm = _p.Cost.Time("mashup: own sections");      // 0.2.62: each part of the tab timed
+        Theme.Section(Ico.Scissors, hairM ? "This hair's sections" : "This piece's sections");
+        Theme.Wrapped(hairM ? "Untick a section to leave it out. Shown on your character a moment later."
+                            : "Cut by the part of the body each bit follows (sleeves, cuffs, collar, chest, back, waist, skirt, legs...). " +
+                              "Untick a section to leave it out. Shown on your character a moment later.", Theme.Muted);
+        // 0.2.37: cut away single strands (of any hair in the mashup) in the body view
+        if (Theme.SoftButton(Ico.Scissors, hairM ? "Cut away strands" : "Cut away bits"))
+        { _p.View.Using = BodyView.Tool.Cut; _p.View.Mode = ViewMode.Place; _p.ViewWindow.Show(); }
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Opens the body view with the Cut away brush: click a strand to take it away,\n" +
+                                                    "only that strand, not the whole section. Mirror left/right does both sides.");
+        if (s.MashCuts.Count > 0)
+        {
+            ImGui.SameLine(); ImGui.TextDisabled($"{s.MashCuts.Count} cut(s)");
+            ImGui.SameLine(); if (ImGui.SmallButton("Undo cut##mxcu")) s.UndoCut();
+            ImGui.SameLine(); if (ImGui.SmallButton("Clear cuts##mxcc")) s.ClearCuts();
+        }
+        if (!s.TryMashSections(out var secs)) ImGui.TextDisabled(hairM ? "Cutting the hair into sections..." : "Cutting the piece into sections...");
+        else if (secs.Count == 0) ImGui.TextDisabled("No sections found.");
+        ImGui.BeginDisabled(s.MergeBusy);
+        for (int i = 0; i < secs.Count; i++)
+        {
+            bool keep = !s.MashOff.Contains(i);
+            if (ImGui.Checkbox($"{secs[i].Label}##ms{i}", ref keep)) s.SetSectionKept(i, keep);
+            if (!keep) continue;
+            // 0.2.35: a section made a part of its own: moved, turned and sized with the gizmo like any part (Blender's edit mode)
+            ImGui.SameLine();
+            bool own = s.SectionOnItsOwn(i);
+            if (ImGui.Checkbox($"Move on its own##mso{i}", ref own)) s.SetSectionOnItsOwn(i, own);
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Makes this section a part of its own, so you can move, turn and size it with the gizmo\n" +
+                                                        "(Edits tab, or click it in the body view). Untick to put it back as it was.");
+            int sp = s.SectionPart(i);
+            if (own && sp >= 0)
+            {
+                ImGui.SameLine();
+                if (ImGui.SmallButton($"Pick it##msp{i}")) { _piece = sp; _p.View.Using = BodyView.Tool.Gizmo; _p.ViewWindow.Show(); }
+            }
+        }
+        ImGui.EndDisabled();
+
+        tm.Dispose(); tm = _p.Cost.Time("mashup: add from a mod");
+        ImGui.Spacing();
+        Theme.Section(Ico.Plus, hairM ? "Add sections from another hair" : "Add sections from another mod");
+        Theme.Wrapped(hairM ? "Pick a hair mod (on or off) and tick its sections. They hang on this hair's bones."
+                            : "Pick any clothing or accessory mod (on or off, any slot) and tick its sections. They keep their own weights, so they move with your body.", Theme.Muted);
+        if (Theme.SoftButton(Ico.Folder, hairM ? "Pick a hair..." : "Pick a mod...")) { _pickForMerge = true; _pickOpenRequest = true; _pickNote = ""; _pickModFilter = hairM ? "Hair" : ""; LoadModList(); }
+        var c = s.MergeFrom;
+        if (c != null)
+        {
+            ImGui.TextDisabled($"{c.ModName} - {Path.GetFileName(c.RelPath)}");
+            if (c.Note.Length > 0) Theme.Wrapped(c.Note, Theme.Peach);
+            if (hairM && !c.Hair && c.Model != null) Theme.Wrapped("That isn't a hair: its parts are listed whole.", Theme.Peach);
+            if (!hairM && c.Hair) Theme.Wrapped("That's a hair: it follows head and hair bones, not the body's.", Theme.Peach);
+            if (!hairM && c.BodyNote.Length > 0) Theme.Wrapped(c.BodyNote, Theme.Peach);
+            int hov = -1;
+            for (int i = 0; i < c.Pieces.Count; i++)
+            {
+                bool on = c.Picked.Contains(i);
+                if (ImGui.Checkbox($"{c.Pieces[i].Label}##mx{i}", ref on)) { if (on) c.Picked.Add(i); else c.Picked.Remove(i); }
+                if (ImGui.IsItemHovered()) hov = i;
+            }
+            // 0.2.53: see what's ticked before adding it
+            if (c.Model != null && _showPickPic) _pickPic.Draw(_p, c.Model, c.Pieces, c.Picked, hov, _p.Body);
+            if (ImGui.SmallButton((_showPickPic ? "Hide the picture" : "Show a picture") + "##ppicmx")) _showPickPic = !_showPickPic;
+            ImGui.BeginDisabled(c.Picked.Count == 0 || s.MergeBusy);
+            if (Theme.SoftButton(Ico.Plus, s.MergeBusy ? "Adding..." : $"Add {c.Picked.Count} section(s)")) s.AddPieces();
+            ImGui.EndDisabled();
+            ImGui.SameLine();
+            if (ImGui.SmallButton("Done picking##mxdone")) s.MergeFrom = null;
+        }
+        tm.Dispose(); tm = _p.Cost.Time("mashup: added");
+        if (s.MashAdded.Count > 0)
+        {
+            ImGui.Spacing();
+            Theme.Section(Ico.Scissors, "Added");
+            // 0.2.52: one press - every added part sits on this piece as its mod made it, and moves with it
+            if (s.IsGear && s.Model != null)
+            {
+                int own = s.OwnPartCount, all = s.Model.LodMeshes(0).Count();
+                if (all > own)
+                {
+                    void FitAll(bool into)
+                    {
+                        s.KeepCopy("before Fit onto");
+                        for (int pk = 0; pk < all; pk++)
+                        {
+                            if (!s.Edit.Meshes.TryGetValue(pk, out var pe)) s.Edit.Meshes[pk] = pe = new MeshEdit();
+                            // 0.2.58: and what lies on it moves with it (its weights near it, own weights up the leg)
+                            if (pk >= own) { pe.FitOnto = Follow.Piece; pe.FitInto = into; pe.FitCover = 0.30f; pe.Follow = Follow.Piece; pe.FollowBends = true; pe.FollowNear = 0.015f; }
+                            // 0.2.57, over: the piece's own bits that poke out through what was added (laces, a heel) tuck in under it
+                            else if (!into) { pe.FitOnto = Follow.Added; pe.FitInto = true; pe.FitCover = 0.015f; }
+                            else if (pe.FitOnto == Follow.Added) pe.FitOnto = "";
+                        }
+                        s.Changed();
+                    }
+                    // 0.2.60: and off again (each part's own weights and shape back)
+                    void FitOff()
+                    {
+                        s.KeepCopy("before taking the fit off");
+                        foreach (var (pk, pe) in s.Edit.Meshes)
+                        {
+                            if (pe.FitOnto.Length == 0) continue;
+                            pe.FitOnto = "";
+                            if (pk >= own && pe.Follow == Follow.Piece) { pe.Follow = ""; pe.FollowBends = false; pe.FollowNear = 0f; }
+                        }
+                        s.Changed();
+                    }
+                    // 0.2.64: one choice - Off / Over it / Into it - with the one that's on marked
+                    int fitNow = 0;
+                    for (int pk = own; pk < all; pk++)
+                        if (s.Edit.Meshes.TryGetValue(pk, out var fe) && fe.FitOnto.Length > 0) { fitNow = fe.FitInto ? 2 : 1; break; }
+                    Theme.IconText(Ico.Hanger, $"Fit them onto the {s.Item?.SlotName.ToLowerInvariant() ?? "piece"}:", null, Theme.Cream);
+                    ImGui.SameLine();
+                    if (ImGui.RadioButton("Off##mxf0", fitNow == 0) && fitNow != 0) FitOff();
+                    if (ImGui.IsItemHovered()) ImGui.SetTooltip("The added parts as they came, with their own shape and weights\n" +
+                        "(a copy of the fit is kept first: Projects > earlier).");
+                    ImGui.SameLine();
+                    if (ImGui.RadioButton("Over it##mxf1", fitNow == 1) && fitNow != 1) FitAll(false);
+                    if (ImGui.IsItemHovered()) ImGui.SetTooltip("Bunched over the top of it, like leg warmers over boots: the added parts come out over it\n" +
+                        "where they cross, its own laces and buckles tuck under them, and they move with it.");
+                    ImGui.SameLine();
+                    if (ImGui.RadioButton("Into it##mxf2", fitNow == 2) && fitNow != 2) FitAll(true);
+                    if (ImGui.IsItemHovered()) ImGui.SetTooltip("Tucked inside it, like socks inside shoes: the added parts go in where they poke out of it.");
+                    if (fitNow != 0)
+                        Theme.Wrapped("The first fit takes up to half a minute; after that, edits are quick. Fine-tune per part on the Edits tab: Fit onto.", Theme.Muted);
+                }
+            }
+            if (s.MashAddedList.Any(x => !x.Own && x.Hair))
+                Theme.Wrapped("Front only: cuts off what runs back behind the ear (to that hair's own ponytail or bun) and loose bits at the side "
+                    + "of the head. Short pieces only: leaves out strands that hang past the neck.", Theme.Muted);
+            ImGui.BeginDisabled(s.MergeBusy);
+            int k = 0;
+            foreach (var a in s.MashAddedList.Where(x => !x.Own).ToList())
+            {
+                k++;
+                ImGui.TextUnformatted(a.Name);
+                if (a.Kept >= 0 && a.All > 0 && a.Kept < a.All)
+                {
+                    ImGui.SameLine();
+                    ImGui.TextDisabled(a.Kept == 0 ? "(all trimmed off)" : $"({100 * a.Kept / a.All}% kept)");
+                }
+                if (a.Hair)
+                {
+                    bool fo = a.FrontOnly, so = a.ShortOnly, ns = a.NoScalp, sd = a.SideOnly;
+                    ImGui.Indent();
+                    bool ch = ImGui.Checkbox($"Front only##mxf{k}", ref fo);
+                    ImGui.SameLine();
+                    ch |= ImGui.Checkbox($"Short pieces only##mxs{k}", ref so);
+                    ImGui.SameLine();
+                    ch |= ImGui.Checkbox($"Leave out its scalp##mxn{k}", ref ns);
+                    if (ImGui.IsItemHovered()) ImGui.SetTooltip("Leaves out the pieces lying over the top of the head (that hair's own base),\n" +
+                                                                "keeping only what hangs in front of the forehead and small things like clips.");
+                    ImGui.SameLine();
+                    ch |= ImGui.Checkbox($"Long side strands only##mxd{k}", ref sd);
+                    if (ImGui.IsItemHovered()) ImGui.SetTooltip("Keeps only the long strands that start up on the top of the head and fall down over the\n" +
+                                                                "temple, past the chin - to fill the side between the bangs and the side hair.");
+                    if (ch) s.SetTrim(a, fo, so, ns, sd);
+                    if (a.Part >= 0) { ImGui.SameLine(); if (ImGui.SmallButton($"Pick it##mxp{k}")) { _piece = a.Part; _p.View.Using = BodyView.Tool.Gizmo; _p.ViewWindow.Show(); } }
+                    ImGui.SameLine();
+                    if (ImGui.SmallButton($"Take out##mxr{k}")) { s.RemoveAdded(a); _piece = -1; }
+                    ImGui.Unindent();
+                }
+            }
+            ImGui.EndDisabled();
+            Theme.Wrapped("Each added section is a part of its own: move or size it on the Edits tab.", Theme.Muted);
+        }
+        if (s.MashAdded.Count > 0 || s.MashOff.Count > 0)
+        {
+            if (ImGui.SmallButton((hairM ? "Back to the hair as it was opened" : "Back to the piece as it was opened") + "##mxout")) { s.KeepCopy("before taking the added sections out"); s.RemoveAddedPieces(); _piece = -1; }
+        }
+        if (s.MergeNote.Length > 0) Theme.Wrapped(s.MergeNote, s.MergeNote.StartsWith("Not") ? Theme.Peach : Theme.Mint);
+
+        tm.Dispose(); tm = _p.Cost.Time("mashup: save box");
+        ImGui.Spacing();
+        Theme.Section(Ico.Folder, "Save as a new mod");
+        Theme.Wrapped($"Makes a mod of its own with everything this {(hairM ? "hair" : "piece")} needs. {item.ModName} stays as it is.", Theme.Muted);
+        if (_mashName.Length == 0)
+        {
+            string bn = HairMashup.BaseName(item.ModName);         // a mashup opened again keeps its name (its next version)
+            _mashName = bn.EndsWith("mashup", StringComparison.OrdinalIgnoreCase) ? bn : bn + " mashup";
+        }
+        ImGui.SetNextItemWidth(360 * ImGuiHelpers.GlobalScale);
+        ImGui.InputText("Name##mxname", ref _mashName, 120);
+        {
+            RefreshNextVersion();
+            var (_, nextName, nextVer) = _next;
+            ImGui.TextDisabled(nextVer > 1 ? $"Saves as \"{nextName}\" - a new version; the earlier ones stay." : $"Saves as \"{nextName}\".");
+        }
+        Theme.Check($"Turn it on in place of {item.ModName}", ref _mashSwap);
+        ImGui.BeginDisabled(s.MergeBusy || s.Busy);
+        if (Theme.SoftButton(Ico.Star, "Save as a new mod")) s.SaveAsNewMod(_mashName, _mashSwap);
+        ImGui.EndDisabled();
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            ImGui.SetTooltip("With every edit you've made to this hair (moves, brushes, sway). Hair bones are added afterwards, in the new mod.");
+        if (s.MashNote.Length > 0) Theme.Wrapped(s.MashNote, s.MashNote.StartsWith("Made") ? Theme.Mint : Theme.Peach);
+        tm.Dispose();
     }
 
     /// <summary>0.2.20: the brushes, where people look for them (they were only in the body view).</summary>
@@ -2513,7 +3021,7 @@ public sealed class MainWindow : Window
             return $"Part {k + 1} - {mat} ({me.VertexCount:N0} points)";
         }
         ShapeFrame = ImGui.GetFrameCount();
-        ImGui.SetNextItemWidth(360);
+        ImGui.SetNextItemWidth(360 * ImGuiHelpers.GlobalScale);
         if (ImGui.BeginCombo("Which part", Name(_piece)))
         {
             for (int k = -1; k < lod0.Count; k++)
@@ -2524,18 +3032,24 @@ public sealed class MainWindow : Window
         MeshEdit e;
         if (_piece < 0) e = s.Edit.Whole;
         else if (!s.Edit.Meshes.TryGetValue(_piece, out e!)) { e = new MeshEdit(); s.Edit.Meshes[_piece] = e; }
+        // 0.2.51: weights first, where they're easy to find
+        ImGui.Spacing();
+        Theme.Section(Ico.Jelly, (_piece < 0 ? "Weights: what the whole piece moves with" : $"Weights: what part {_piece + 1} moves with"));
+        DrawFollows(s, e);
+        ImGui.Spacing();
+        Theme.Section(Ico.Move, "Move, turn, size");
 
         bool changed = false;
         var mv = e.Move * 100f;
-        ImGui.SetNextItemWidth(300);
+        ImGui.SetNextItemWidth(300 * ImGuiHelpers.GlobalScale);
         if (ImGui.DragFloat3("Move (cm)  left / up / forward", ref mv, 0.02f, -20, 20, "%.2f")) { e.Move = mv / 100f; changed = true; }
         var rt = e.Rotate;
-        ImGui.SetNextItemWidth(300);
+        ImGui.SetNextItemWidth(300 * ImGuiHelpers.GlobalScale);
         if (ImGui.DragFloat3("Turn (degrees)  tip / turn / tilt", ref rt, 0.1f, -90, 90, "%.1f")) { e.Rotate = rt; changed = true; }
         if (ImGui.IsItemHovered()) ImGui.SetTooltip("Tip = nod forward / back, turn = face left / right, tilt = lean to one side.\nAround the middle of the part (or the whole piece). Ctrl+click a box to type a number.");
         Theme.Check("Same scale on all sides", ref _uniform);
         var sc = e.Scale * 100f;
-        ImGui.SetNextItemWidth(300);
+        ImGui.SetNextItemWidth(300 * ImGuiHelpers.GlobalScale);
         if (_uniform)
         {
             float u = sc.X;
@@ -2543,7 +3057,7 @@ public sealed class MainWindow : Window
         }
         else if (ImGui.DragFloat3("Size (%)  wide / tall / deep", ref sc, 0.1f, 50, 200, "%.1f")) { e.Scale = sc / 100f; changed = true; }
         float inf = e.Inflate * 1000f;
-        ImGui.SetNextItemWidth(300);
+        ImGui.SetNextItemWidth(300 * ImGuiHelpers.GlobalScale);
         if (ImGui.DragFloat("Puff out (mm)", ref inf, 0.05f, -20, 20, "%.2f")) { e.Inflate = inf / 1000f; changed = true; }
         if (ImGui.IsItemHovered()) ImGui.SetTooltip("Pushes every point out along its surface (negative pulls in) - for clipping.\n" +
                                                     "On the whole piece, this moves the clothes only: the skin in it stays where it is.");
@@ -2554,7 +3068,7 @@ public sealed class MainWindow : Window
         if (_piece >= 0 && !s.IsHair)
         {
             float j = e.NoYas ? 0f : Math.Min(1f, e.Jiggle) * 100f;
-            ImGui.SetNextItemWidth(300);
+            ImGui.SetNextItemWidth(300 * ImGuiHelpers.GlobalScale);
             if (Theme.SliderFloat("Jiggle on this part", ref j, 0, 100, "%.0f%%")) { e.Jiggle = Math.Clamp(j / 100f, 0f, 1f); e.NoYas = false; changed = true; }
             if (ImGui.IsItemHovered()) ImGui.SetTooltip("How much this part follows the body's jiggle, on top of the YAS sliders.\n" +
                 "0% = none (stiff bits: belts, buckles, armour plates, jewellery) - any jiggle it had comes off.\n100% = like the skin.\nCtrl+click to type a number.");
@@ -2564,7 +3078,7 @@ public sealed class MainWindow : Window
             else
             {
                 string FitName(ClothFit f) => f == ClothFit.Same ? $"Like the whole piece ({Fits.First(x => x.fit == (s.Edit.Yas.Fit == ClothFit.Same ? ClothFit.AsMade : s.Edit.Yas.Fit)).label})" : Fits.First(x => x.fit == f).label;
-                ImGui.SetNextItemWidth(300);
+                ImGui.SetNextItemWidth(300 * ImGuiHelpers.GlobalScale);
                 if (ImGui.BeginCombo("Fit of this part", FitName(e.Fit)))
                 {
                     foreach (var f in new[] { ClothFit.Same, ClothFit.AsMade, ClothFit.Tight, ClothFit.Soft })
@@ -2578,10 +3092,10 @@ public sealed class MainWindow : Window
             }
             if (!s.Edit.Yas.Enabled && !s.Edit.RemoveYas) { ImGui.SameLine(); ImGui.TextDisabled("(needs Add YAS jiggle, on the Jiggle tab)"); }
         }
-        DrawFollows(s, e);
         ImGui.Spacing();
         if (Theme.SoftButton(Ico.Undo, "Reset this part"))
         {
+            s.KeepCopy($"before Reset part {(_piece < 0 ? "(whole piece)" : (_piece + 1).ToString())}");
             if (_piece < 0) s.Edit.Whole = new MeshEdit(); else s.Edit.Meshes[_piece] = new MeshEdit();
             changed = true;
         }
@@ -2599,23 +3113,44 @@ public sealed class MainWindow : Window
             Follow.Own => "Its own weights (as the mod made it)",
             Follow.Head => "Head - doesn't move",
             Follow.Body => "Body (My body tab)",
+            _ when Follow.PartOf(k) >= 0 => $"Part {Follow.PartOf(k) + 1} of this piece (its weights)",
+            Follow.Piece => $"{s.Item?.Label ?? "This piece"} (as the mod made it)",
+            Follow.Added => "The sections added to it",
             _ => d.Models.TryGetValue(k, out var dm) ? dm.Label : k + " (not on your character)",
         };
+        bool clothes = s.IsGear;
         bool changed = false;
-        ImGui.SetNextItemWidth(300);
-        if (ImGui.BeginCombo("Follows##fol", Label(e.Follow)))
+        ImGui.SetNextItemWidth(300 * ImGuiHelpers.GlobalScale);
+        if (ImGui.BeginCombo(clothes ? "Weights from##fol" : "Follows##fol", Label(e.Follow)))
         {
             if (d.When == DateTime.MinValue && !d.Loading) d.Load();
             var keys = new List<string> { "" };
             if (part && Follow.Active(s.Edit.Whole.Follow)) keys.Add(Follow.Own);
             keys.Add(Follow.Head);
-            foreach (var (kind, _, _) in DonorSet.Kinds) if (d.Models.ContainsKey(kind)) keys.Add(kind);
+            foreach (var (kind, _, _) in DonorSet.Kinds)
+                foreach (var mk in d.Models.Keys.Where(x => x.Split('#')[0] == kind).OrderBy(x => x)) keys.Add(mk);
             if (_p.Body != null) keys.Add(Follow.Body);
+            // 0.2.48: this piece itself, as its mod made it (the shoes, when socks were added to them)
+            if (clothes) keys.Add(Follow.Piece);
+            // 0.2.47: another part of this piece
+            if (s.Model != null)
+            {
+                int np = s.Model.LodMeshes(0).Count();
+                for (int pn = 0; pn < np; pn++) if (pn != _piece) keys.Add($"part:{pn}");
+            }
             foreach (var k in keys)
-                if (ImGui.Selectable(Label(k) + "##f" + k, e.Follow == k)) { e.Follow = k; changed = true; }
+                if (ImGui.Selectable(Label(k) + "##f" + k, e.Follow == k))
+                {
+                    e.Follow = k; changed = true;
+                    // copying from clothes, another part or the body: point by point (bends), so it drapes like the donor
+                    if (Follow.PartOf(k) >= 0 || k == Follow.Piece || DonorSet.IsGear(k) || (clothes && k == Follow.Body)) e.FollowBends = true;
+                }
             ImGui.EndCombo();
         }
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip("What this " + (part ? "part" : "piece") + " moves with. Face: it rides the face spot it touches -\n" +
+        if (ImGui.IsItemHovered() && clothes) ImGui.SetTooltip("Copy the weights this " + (part ? "part" : "piece") + " moves with from something else, point by point:\n" +
+            "the body (My body tab), a piece you're wearing (Chest, Hands, Legs, Feet), or another part of this piece.\n" +
+            "Each point takes the weights of the nearest spot on it - like Add YAS jiggle does with your body.");
+        else if (ImGui.IsItemHovered()) ImGui.SetTooltip("What this " + (part ? "part" : "piece") + " moves with. Face: it rides the face spot it touches -\n" +
             "lips for a lip ring, eyebrow for a brow bar, nose for a nose stud. Ears / Tail slot: your ear model\n" +
             "(ears in the tail slot count). Body: for navel or nipple pieces. Head: rigid, never moves on its own.");
         ImGui.SameLine();
@@ -2627,6 +3162,20 @@ public sealed class MainWindow : Window
             if (Theme.Check("Bends with the surface##fb", ref bends)) { e.FollowBends = bends; changed = true; }
             if (ImGui.IsItemHovered()) ImGui.SetTooltip("Off (best for piercings): the whole part moves as one with the spot it touches.\n" +
                 "On: every point takes the weights under it - for chains or anything that should drape and bend.");
+            if (e.FollowBends)
+            {
+                // 0.2.58: only near it (socks on shoes: the bit on the shoe moves with it, the calf keeps its own)
+                bool nearOn = e.FollowNear > 0f;
+                if (Theme.Check("Only where it touches##fnr", ref nearOn)) { e.FollowNear = nearOn ? 0.015f : 0f; changed = true; }
+                if (ImGui.IsItemHovered()) ImGui.SetTooltip("On: only the points close to it take its weights; further away they blend back to\n" +
+                    "their own. For socks over shoes: the bit over the shoe moves with it, the calf with your leg.");
+                if (nearOn)
+                {
+                    float nr = e.FollowNear * 100f;
+                    ImGui.SetNextItemWidth(160 * ImGuiHelpers.GlobalScale);
+                    if (ImGui.SliderFloat("How close (cm)##fnrs", ref nr, 0.5f, 10f, "%.1f")) { e.FollowNear = nr / 100f; changed = true; }
+                }
+            }
         }
         // what it took
         var last = s.Last;
@@ -2643,6 +3192,48 @@ public sealed class MainWindow : Window
             }
         }
         if (d.Loading || (Follow.Active(e.Follow) && d.Note.Length > 0)) ImGui.TextDisabled(d.Note);
+        // 0.2.52: Fit onto - sit this part on another model (socks on shoes), pushed out where they cross
+        if (clothes && part)
+        {
+            ImGui.Spacing();
+            var fk = new List<string> { "", Follow.Piece };
+            foreach (var kind in new[] { "sho", "dwn", "top", "glv" })
+                foreach (var mk in d.Models.Keys.Where(x => x.Split('#')[0] == kind).OrderBy(x => x)) fk.Add(mk);
+            string FL(string k) => k.Length == 0 ? "Off" : Label(k);
+            ImGui.SetNextItemWidth(300 * ImGuiHelpers.GlobalScale);
+            if (ImGui.BeginCombo("Fit onto##fon", FL(e.FitOnto)))
+            {
+                foreach (var k in fk)
+                    if (ImGui.Selectable(FL(k) + "##fo" + k, e.FitOnto == k))
+                    {
+                        e.FitOnto = k; changed = true;
+                    }
+                ImGui.EndCombo();
+            }
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Sits this part on another model - socks on shoes, gloves on sleeves.\n" +
+                "Where they cross, this part moves just outside it (Over) or just inside (Into), easing the cloth round it.\n" +
+                "Its weights stay as they are: to copy the other model's too, use Weights from above.");
+            if (e.FitOnto.Length > 0)
+            {
+                bool into = e.FitInto;
+                if (ImGui.RadioButton("Over it##foo", !into)) { e.FitInto = false; changed = true; }
+                if (ImGui.IsItemHovered()) ImGui.SetTooltip("Bunched over the top of it, like leg warmers over boots.");
+                ImGui.SameLine();
+                if (ImGui.RadioButton("Into it##foi", into)) { e.FitInto = true; changed = true; }
+                if (ImGui.IsItemHovered()) ImGui.SetTooltip("Tucked inside it, like socks inside shoes.");
+                if (!e.FitInto)
+                {
+                    float cv = e.FitCover * 100f;
+                    ImGui.SetNextItemWidth(200 * ImGuiHelpers.GlobalScale);
+                    if (ImGui.SliderFloat("Covers its top (cm)##foc", ref cv, 0f, 30f, "%.1f")) { e.FitCover = cv / 100f; changed = true; }
+                    if (ImGui.IsItemHovered()) ImGui.SetTooltip("How far down from its top this part may sit over it. Lower than that stays hidden inside.");
+                }
+                float gp = e.FitGap * 1000f;
+                ImGui.SetNextItemWidth(200 * ImGuiHelpers.GlobalScale);
+                if (ImGui.SliderFloat("Gap (mm)##fog", ref gp, 0f, 10f, "%.1f")) { e.FitGap = gp / 1000f; changed = true; }
+                if (ImGui.IsItemHovered()) ImGui.SetTooltip("How far this part stays off it. More if it still shows through in places.");
+            }
+        }
         if (changed) s.Changed();
     }
 
@@ -2814,7 +3405,7 @@ public sealed class MainWindow : Window
         if (!ImGui.CollapsingHeader("Or pick the body models by hand", worn ? ImGuiTreeNodeFlags.None : ImGuiTreeNodeFlags.DefaultOpen)) return;
         ImGui.TextWrapped("Pick the mod with your YAS body (for example your Neolithe YAS export), then tick its chest, legs, hands and feet models.");
         var mods = _p.Penumbra.ModList();
-        ImGui.SetNextItemWidth(300);
+        ImGui.SetNextItemWidth(300 * ImGuiHelpers.GlobalScale);
         ImGui.InputText("Search mods", ref _modFilter, 128);
         if (ImGui.BeginChild("##mods", new Vector2(0, 160), true))
         {
@@ -3175,6 +3766,75 @@ public sealed class MainWindow : Window
         if (_bkErr.Length > 0) Theme.Wrapped(_bkErr, Theme.Rose);
     }
 
+    // 0.2.25: Fix older pieces
+    OlderPieces? _older;
+    System.Threading.Tasks.Task? _olderTask;
+    System.Threading.CancellationTokenSource? _olderCts;
+    volatile int _olderLooked;
+    bool _olderFixing;
+    string _olderNote = "";
+
+    void DrawOlderPieces()
+    {
+        if (!ImGui.TreeNodeEx("Fix older pieces##older")) return;
+        Theme.Wrapped("Pieces saved by older versions of Tailor can need a repair: bone names Penumbra can't read past (an item swap or " +
+                      "Advanced Editing then loses YAS), or a half-done 8-bone change (skin spikes). Each one is repaired the way one Save " +
+                      "would, shape and weights the same, and backed up first. Other makers' files are only touched for the first two.", Theme.Muted);
+        bool busy = _olderTask is { IsCompleted: false };
+        if (busy)
+        {
+            ImGui.TextDisabled(_olderFixing ? $"Repairing... {_older?.Done ?? 0} of {_older?.Pieces.Count ?? 0}" : $"Looking... {_olderLooked:N0} models");
+            ImGui.SameLine();
+            if (ImGui.SmallButton("Stop##olderstop")) _olderCts?.Cancel();
+        }
+        else
+        {
+            if (Theme.SoftButton(Ico.Search, _older == null ? "Look for them##olderlook" : "Look again##olderlook"))
+            {
+                string root = _p.Penumbra.ModDirectory();
+                var store = _p.Backups;
+                _olderCts = new(); var ct = _olderCts.Token;
+                _olderFixing = false; _olderNote = ""; _olderLooked = 0;
+                _olderTask = System.Threading.Tasks.Task.Run(() =>
+                {
+                    try { _older = OlderPieces.Scan(root, store, ct, n => _olderLooked = n); }
+                    catch (OperationCanceledException) { _olderNote = "Stopped."; }
+                    catch (Exception e) { _olderNote = "Couldn't look: " + e.Message; Plugin.Log.Warning(e, "Tailor: older pieces look failed"); }
+                });
+            }
+            if (_older is { } o && !_olderFixing)
+            {
+                ImGui.SameLine();
+                ImGui.TextDisabled($"{o.Looked:N0} models looked at" + (o.Unreadable > 0 ? $", {o.Unreadable} unreadable (left alone)" : ""));
+                if (o.Pieces.Count == 0) Theme.IconText(Ico.Check, "Nothing needs fixing.", Theme.Mint, Theme.Cream);
+                else
+                {
+                    Theme.Wrapped($"{o.Pieces.Count} pieces need it:", Theme.Peach);
+                    foreach (var g in o.Pieces.GroupBy(x => x.ModDir).Take(30))
+                        ImGui.TextDisabled($"  {g.Key}: {g.Count()} ({string.Join("; ", g.Select(x => x.Why).Distinct())})");
+                    if (o.Pieces.Select(x => x.ModDir).Distinct().Count() > 30) ImGui.TextDisabled("  ...");
+                    if (Theme.SoftButton(Ico.Needle, $"Fix all {o.Pieces.Count}##olderfix"))
+                    {
+                        string root = _p.Penumbra.ModDirectory();
+                        var store = _p.Backups;
+                        _olderCts = new(); var ct = _olderCts.Token;
+                        _olderFixing = true;
+                        _olderTask = System.Threading.Tasks.Task.Run(() =>
+                        {
+                            o.FixAll(root, store, ct);
+                            _olderNote = $"Repaired {o.Done - o.Failed.Count} of {o.Pieces.Count}, each backed up (Backups > Everything)." +
+                                         (o.Failed.Count > 0 ? $" {o.Failed.Count} left as they were: " + string.Join("; ", o.Failed.Take(5)) : "") +
+                                         " Penumbra picks them up when you redraw (or switch the mods off and on).";
+                            _older = null; _olderFixing = false;
+                        });
+                    }
+                }
+            }
+        }
+        if (_olderNote.Length > 0) Theme.Wrapped(_olderNote, Theme.Muted);
+        ImGui.TreePop();
+    }
+
     void DrawBackups()
     {
         if ((DateTime.Now - _bkLastDraw).TotalSeconds > 1) LoadBackups();      // the tab was just opened
@@ -3183,6 +3843,8 @@ public sealed class MainWindow : Window
         Theme.Wrapped("Every save and every Size tab fix keeps the file as it was before. Restore puts it back (and backs up the file it replaces, " +
                       "so you can change your mind again).", Theme.Muted);
         DrawBackupFolder();
+        ImGui.Spacing();
+        DrawOlderPieces();
         ImGui.Spacing();
 
         var item = _p.Session.Item;

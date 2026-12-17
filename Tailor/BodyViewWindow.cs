@@ -41,7 +41,11 @@ public sealed class BodyViewWindow : Window
 
     public override void PostDraw() => Theme.Pop();
 
-    public override void Draw() => _p.View.Draw(part => _p.Main.PickPart(part), _p.Main.SelectedPart);
+    public override void Draw()
+    {
+        if (_p.Session.PickNext >= 0) { _p.Main.PickPart(_p.Session.PickNext); _p.Session.PickNext = -1; }
+        _p.View.Draw(part => _p.Main.PickPart(part), _p.Main.SelectedPart);
+    }
 
     public override void OnClose()
     {

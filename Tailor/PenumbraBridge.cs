@@ -325,6 +325,19 @@ public sealed class PenumbraBridge
         try { _pi.GetIpcSubscriber<string, int, int>("Penumbra.RemoveTemporaryModAll.V5").InvokeFunc(Tag, Priority); } catch { }
     }
 
+    /// <summary>0.2.29: tells Penumbra about a mod folder just made in its mod folder.</summary>
+    public bool AddMod(string modDir, out string error)
+    {
+        error = "";
+        try
+        {
+            int ec = _pi.GetIpcSubscriber<string, int>("Penumbra.AddMod.V5").InvokeFunc(modDir);
+            if (ec != Success) { error = "Penumbra error " + ec; return false; }
+            return true;
+        }
+        catch (Exception e) { error = e.Message; return false; }
+    }
+
     public void ReloadMod(string modDir)
     {
         try { _pi.GetIpcSubscriber<string, string, int>("Penumbra.ReloadMod.V5").InvokeFunc(modDir, string.Empty); } catch { }

@@ -36,7 +36,10 @@ public sealed class DonorSet
     public static readonly (string kind, string label, string pathPart)[] Kinds =
     {
         ("face", "Face", "/obj/face/"), ("ears", "Ears", "/obj/zear/"), ("hair", "Hair", "/obj/hair/"), ("tail", "Tail slot", "/obj/tail/"),
+        // 0.2.47: the clothes you're wearing, to copy weights from (several per slot: "top", "top#2"...)
+        ("top", "Chest", "_top.mdl"), ("glv", "Hands", "_glv.mdl"), ("dwn", "Legs", "_dwn.mdl"), ("sho", "Feet", "_sho.mdl"),
     };
+    public static bool IsGear(string kind) => kind.Split('#')[0] is "top" or "glv" or "dwn" or "sho";
 
     public DonorSet(Plugin p) { _p = p; }
 
@@ -55,9 +58,10 @@ public sealed class DonorSet
             foreach (var (kind, label, part) in Kinds)
             {
                 if (!game.Contains(part, StringComparison.OrdinalIgnoreCase)) continue;
-                if (found.Any(f => f.kind == kind)) break;
+                int have = found.Count(f => f.kind.Split('#')[0] == kind);
+                if (have > 0 && !IsGear(kind) || have >= 4) break;
                 string mod = Path.IsPathRooted(actual) ? _p.Penumbra.ModNameOf(Path.GetFullPath(actual)) : "";
-                found.Add((kind, $"{label} - {(mod.Length > 0 ? mod : "the game's own")}", game, Path.IsPathRooted(actual) ? actual : ""));
+                found.Add((have == 0 ? kind : $"{kind}#{have + 1}", $"{label} - {(mod.Length > 0 ? mod : "the game's own")}", game, Path.IsPathRooted(actual) ? actual : ""));
                 break;
             }
         }
@@ -66,8 +70,11 @@ public sealed class DonorSet
         var pbdFile = _p.Penumbra.ResolvePlayer(pbdPath);
         byte[]? pbdBytes = null;
         if (pbdFile.Length == 0) { try { pbdBytes = Plugin.Data.GetFile(pbdPath)?.Data; } catch { } }
+        // 0.2.48: where each found path comes from now (on the game thread, for the read below)
+        var resolved = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var f in found) { try { var r = _p.Penumbra.ResolvePlayer(f.game); if (r.Length > 0 && Path.IsPathRooted(r)) resolved[f.game] = r; } catch { } }
         Loading = true;
-        Note = "Reading your face, ears and hair...";
+        Note = "Reading your face, ears, hair and clothes...";
         Task.Run(() =>
         {
             var models = new Dictionary<string, DonorModel>();
@@ -76,7 +83,10 @@ public sealed class DonorSet
             {
                 try
                 {
-                    byte[]? bytes = file.Length > 0 && System.IO.File.Exists(file) ? System.IO.File.ReadAllBytes(file) : Plugin.Data.GetFile(game)?.Data;
+                    byte[]? bytes = file.Length > 0 && System.IO.File.Exists(file) ? System.IO.File.ReadAllBytes(file) : null;
+                    // 0.2.48: a file that's gone (a live preview's copy, replaced since): the mod's own file for that path, then the game's
+                    if (bytes == null && resolved.TryGetValue(game, out var rf) && System.IO.File.Exists(rf)) bytes = System.IO.File.ReadAllBytes(rf);
+                    bytes ??= Plugin.Data.GetFile(game)?.Data;
                     if (bytes == null) { problems.Add($"{label}: couldn't read it"); continue; }
                     var surf = new BodySurface();
                     surf.Add(MdlFile.Read(bytes), label, (_, _, _) => true);
@@ -96,7 +106,7 @@ public sealed class DonorSet
             {
                 Models = models; Pbd = pbd; _chains.Clear(); _bodyCopy = null;
                 Loading = false; When = DateTime.UtcNow; Version++;
-                Note = (models.Count == 0 ? "No face, ears, hair or tail models found on your character." :
+                Note = (models.Count == 0 ? "No face, ears, hair, tail or clothes models found on your character." :
                         "Found: " + string.Join(", ", models.Values.Select(m => m.Label)) + ".")
                        + (problems.Count > 0 ? " Problems: " + string.Join("; ", problems) : "")
                        + (pbd == null ? " (No racial deformer - pieces for another race won't be bent to fit.)" : "");

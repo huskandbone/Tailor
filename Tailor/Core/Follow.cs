@@ -23,6 +23,14 @@ public static class Follow
 {
     public const string Keep = "", Own = "own", Head = "head", Body = "body";
     public static bool Active(string what) => what.Length > 0 && what != Own;
+    /// <summary>0.2.48: this piece as its mod made it (all its own parts, before a mashup).</summary>
+    public const string Piece = "piece";
+    /// <summary>0.2.57: the parts added to this piece (a mashup's), as they are now.</summary>
+    public const string Added = "added";
+    /// <summary>0.2.57: the piece as made, its big pieces only (what Fit onto, Over, rests on).</summary>
+    public const string PieceShell = "pieceshell";
+    /// <summary>0.2.47: "part:N" - another part of the same piece (its own weights, LOD 0 part N).</summary>
+    public static int PartOf(string what) => what.StartsWith("part:") && int.TryParse(what[5..], out int n) ? n : -1;
 
     /// <summary>The weights at the spot where the points come closest to the
     /// surface (blended across the triangle there), small shares dropped.</summary>

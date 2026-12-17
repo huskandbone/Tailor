@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.2.64
+
+Everything new since 0.2.21:
+
+- **Mashups:** a new Mashup tab for hair and clothes. Leave out any section of a piece (bangs, crown, sleeves, cuffs,
+  skirt...), or add sections from another mod - on or off, any slot - with a picture of what you're adding. Trim what you
+  add (front only, short pieces only), cut away single strands or bits, and move any section on its own. Save it as a new
+  mod: each save is a new version, and the mods you started from stay as they are.
+- **Fit onto:** added socks, leg warmers or sleeves fit onto what's under them - Over it or Into it - and move with it.
+  Off takes the fit away again.
+- **Weights from:** copy what a part moves with from your body, a piece you're wearing, or another part.
+- **Projects:** your work on a piece is kept as you go, even through a game restart. Open it again from Projects, and bring
+  back an earlier copy (one is kept before Clear and Reset too).
+- **Brushes:** the points a brush will touch glow before you press. Stronger Pull out / Pull in, edge choices (Softer,
+  Soft, Even, Point), quick keys ([ ] size, Ctrl+wheel strength, Ctrl+Z undo), and Select to make a bit its own part.
+- **Body view:** hide your body, hair, face or other clothes while you work, and fade or hide the other parts.
+- **Hair:** suggested bones per hair, a weights clean-up, Fix older pieces, front-only movement, short hair, and no seam
+  lines between strands that move and strands that don't. A changed skeleton now shows in game right away.
+- Smoother in game: Tailor's work moved off the game's frame (no more stutter every few seconds with its window open).
+
 ## 0.2.21
 
 - Hair bones are remembered. Open a hair you gave bones to and they're back as you left them (the way you placed them, every

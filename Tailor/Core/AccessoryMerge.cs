@@ -15,7 +15,11 @@ public static class AccessoryMerge
     /// <summary>A part of a model you can add: its mesh (LOD 0), material, triangles, and the attributes it carries.</summary>
     public sealed record Piece(int Mesh, string Material, int Triangles, IReadOnlyList<string> Attributes)
     {
-        public string Label => $"{Short(Material)} ({Triangles:N0} triangles){(Attributes.Count > 0 ? " - " + string.Join(", ", Attributes) : "")}";
+        /// <summary>0.2.29, hair: a section of the mesh (its triangles, by number) and its name; null = the whole mesh.</summary>
+        public int[]? Tris { get; init; }
+        public string Name { get; init; } = "";
+        public string Label => Name.Length > 0 ? $"{Name} ({Triangles:N0} triangles, {Short(Material)})"
+                             : $"{Short(Material)} ({Triangles:N0} triangles){(Attributes.Count > 0 ? " - " + string.Join(", ", Attributes) : "")}";
     }
 
     static string Short(string material)
@@ -40,9 +44,21 @@ public static class AccessoryMerge
     }
 
     static readonly Regex ItemPath = new(@"^chara/(accessory|equipment)/([ae]\d{4})/", RegexOptions.IgnoreCase);
+    static readonly Regex HairPath = new(@"^chara/human/(c\d{4})/obj/hair/(h\d{4})/", RegexOptions.IgnoreCase);
+    static readonly Regex HairMaterial = new(@"^/mt_(c\d{4})(h\d{4})_", RegexOptions.IgnoreCase);
 
-    /// <summary>Whether a piece (by its game path) can take pieces from other mods: accessories and gear.</summary>
-    public static bool CanTake(string gamePath) => ItemPath.IsMatch(gamePath.Replace('\\', '/'));
+    /// <summary>Whether a piece (by its game path) can take pieces from other mods: accessories and gear, and (0.2.29,
+    /// mashups) hair.</summary>
+    public static bool CanTake(string gamePath) => ItemPath.IsMatch(gamePath.Replace('\\', '/')) || IsHair(gamePath);
+
+    public static bool IsHair(string gamePath) => HairPath.IsMatch(gamePath.Replace('\\', '/'));
+
+    /// <summary>Where an item's materials and textures go: gear and accessories under chara/(kind)/(item)/, hair under
+    /// chara/human/(race)/obj/hair/(hNNNN)/ - the race and number its material names carry.</summary>
+    static string MaterialDir(string kind, string item, string race, int variant) =>
+        kind == "hair" ? $"chara/human/{race}/obj/hair/{item}/material/v{variant:D4}" : $"chara/{kind}/{item}/material/v{variant:D4}";
+    static string TextureDir(string kind, string item, string race) =>
+        kind == "hair" ? $"chara/human/{race}/obj/hair/{item}/texture" : $"chara/{kind}/{item}/texture";
 
     /// <summary>Where a model's material file is (gamePath: the model's own game path): a short name ("/mt_...mtrl") sits in
     /// the item's material folder of a variant (v0001...); a full path is where it says.</summary>
@@ -50,12 +66,20 @@ public static class AccessoryMerge
     {
         var m = ItemPath.Match(modelGamePath.Replace('\\', '/'));
         if (!material.StartsWith("/")) return material.TrimStart('/');
+        // hair: "/mt_c0201h0184_hir_a.mtrl" lives under the race and hairstyle its name says
+        if (HairMaterial.Match(material) is { Success: true } hm) return $"{MaterialDir("hair", hm.Groups[2].Value.ToLowerInvariant(), hm.Groups[1].Value.ToLowerInvariant(), variant)}/{material.TrimStart('/')}";
         if (!m.Success) return "";
         return $"chara/{m.Groups[1].Value.ToLowerInvariant()}/{m.Groups[2].Value.ToLowerInvariant()}/material/v{variant:D4}/{material.TrimStart('/')}";
     }
 
     /// <summary>One piece to add: the model it's from, that model's game path, which part.</summary>
-    public sealed record From(MdlFile Model, string GamePath, int Mesh, string Mod);
+    public sealed record From(MdlFile Model, string GamePath, int Mesh, string Mod)
+    {
+        /// <summary>0.2.29: only these triangles of the mesh (a hair section); null = all of it.</summary>
+        public int[]? Tris { get; init; }
+        /// <summary>0.2.35: a section of the open piece itself, made a part of its own - keeps its own material as it is.</summary>
+        public bool Own { get; init; }
+    }
 
     public sealed class Result
     {
@@ -64,6 +88,8 @@ public static class AccessoryMerge
         /// that came from their mods).</summary>
         public readonly Dictionary<string, byte[]> Files = new(StringComparer.OrdinalIgnoreCase);
         public readonly List<int> NewMeshes = new();
+        /// <summary>0.2.35: for each new mesh, which of the pieces (by number) it came from.</summary>
+        public readonly List<int> NewFrom = new();
         public readonly List<string> Notes = new();
     }
 
@@ -82,10 +108,12 @@ public static class AccessoryMerge
         var res = new Result();
         var m = MdlFile.Read(target);
         var tm = ItemPath.Match(targetGamePath.Replace('\\', '/'));
-        if (!tm.Success) throw new InvalidOperationException("Only accessories and gear can take pieces from other mods.");
-        string kind = tm.Groups[1].Value.ToLowerInvariant(), item = tm.Groups[2].Value.ToLowerInvariant();
-        // the new materials' names: like the open piece's own ("/mt_c0801a0053_ear_a.mtrl" -> "/mt_c0801a0053_ear_tlr1.mtrl")
-        var own = m.MaterialNames.Select(n => Regex.Match(n, @"^/mt_(c\d{4})([ae]\d{4}_[a-z]{3})", RegexOptions.IgnoreCase)).FirstOrDefault(x => x.Success);
+        var hp = HairPath.Match(targetGamePath.Replace('\\', '/'));
+        if (!tm.Success && !hp.Success) throw new InvalidOperationException("Only accessories, gear and hair can take pieces from other mods.");
+        string kind = tm.Success ? tm.Groups[1].Value.ToLowerInvariant() : "hair", item = (tm.Success ? tm.Groups[2].Value : hp.Groups[2].Value).ToLowerInvariant();
+        // the new materials' names: like the open piece's own ("/mt_c0801a0053_ear_a.mtrl" -> "/mt_c0801a0053_ear_tlr1.mtrl",
+        // hair "/mt_c0201h0184_hir_a.mtrl" -> "/mt_c0201h0184_hir_tlr1.mtrl")
+        var own = m.MaterialNames.Select(n => Regex.Match(n, @"^/mt_(c\d{4})([aeh]\d{4}_[a-z]{3})", RegexOptions.IgnoreCase)).FirstOrDefault(x => x.Success);
         var modelRace = Regex.Match(System.IO.Path.GetFileName(targetGamePath), @"^(c\d{4})", RegexOptions.IgnoreCase);
         string nameRace = own != null ? own.Groups[1].Value.ToLowerInvariant() : modelRace.Success ? modelRace.Groups[1].Value.ToLowerInvariant() : "c0101";
         string rest = own != null ? own.Groups[2].Value.ToLowerInvariant() : $"{item}_{System.IO.Path.GetFileNameWithoutExtension(targetGamePath).Split('_').LastOrDefault() ?? "acc"}";
@@ -93,11 +121,15 @@ public static class AccessoryMerge
         int k = 1;
         while (m.MaterialNames.Any(n => n.Equals($"/mt_{nameRace}{rest}_tlr{k}.mtrl", StringComparison.OrdinalIgnoreCase))) k++;
         var done = new Dictionary<(string mod, string material), string>();      // a material shared by several pieces goes once
-        foreach (var p in pieces)
+        for (int pi = 0; pi < pieces.Count; pi++)
         {
+            var p = pieces[pi];
             var dm = p.Model.Meshes[p.Mesh];
             string mat = dm.MaterialIndex < p.Model.MaterialNames.Count ? p.Model.MaterialNames[dm.MaterialIndex] : "";
-            if (!done.TryGetValue((p.Mod, mat), out var newName))
+            if (p.Own) done[(p.Mod + "\0own", mat)] = mat;
+            // 0.2.43: skin (a body material, "/mt_c0101b0001_bibo.mtrl"): the game gives it your own skin - kept by name, not copied
+            if (Regex.IsMatch(mat, @"^/mt_c\d{4}b\d{4}_", RegexOptions.IgnoreCase)) done[(p.Mod, mat)] = mat;
+            if (!done.TryGetValue((p.Own ? p.Mod + "\0own" : p.Mod, mat), out var newName))
             {
                 var mtrl = FindMaterial(p, mat, get);
                 if (mtrl == null) { res.Notes.Add($"{Short(mat)}: its material file couldn't be found, so that piece wasn't added."); continue; }
@@ -110,20 +142,21 @@ public static class AccessoryMerge
                 {
                     var (tb, fromMod) = get(p.Mod, t.TrimStart('/'));
                     if (tb == null || !fromMod) continue;
-                    string to = $"chara/{kind}/{item}/texture/tlr{k}_{System.IO.Path.GetFileName(t.Replace('\\', '/'))}";
+                    string to = $"{TextureDir(kind, item, nameRace)}/tlr{k}_{System.IO.Path.GetFileName(t.Replace('\\', '/'))}";
                     re[t] = to;
                     res.Files[to] = tb;
                 }
                 mf.Retexture(re);
                 newName = $"/mt_{nameRace}{rest}_tlr{k}.mtrl";
                 var bytes = mf.Write();
-                foreach (var (race, v) in places) res.Files[$"chara/{kind}/{item}/material/v{v:D4}/mt_{race}{rest}_tlr{k}.mtrl"] = bytes;
+                foreach (var (race, v) in places) res.Files[$"{MaterialDir(kind, item, race, v)}/mt_{race}{rest}_tlr{k}.mtrl"] = bytes;
                 done[(p.Mod, mat)] = newName;
                 k++;
             }
-            int nm = m.AppendMesh(p.Model, p.Mesh, null, null, out var why, newName);
+            var keep = p.Tris == null ? null : new HashSet<int>(p.Tris);
+            int nm = m.AppendMesh(p.Model, p.Mesh, keep == null ? null : t => keep.Contains(t), null, out var why, newName);
             if (nm < 0) { res.Notes.Add($"{Short(mat)}: couldn't be added ({why})."); continue; }
-            res.NewMeshes.Add(nm);
+            res.NewMeshes.Add(nm); res.NewFrom.Add(pi);
         }
         res.Model = m.Write();
         return res;

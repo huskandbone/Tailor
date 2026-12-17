@@ -108,6 +108,10 @@ public sealed class HeldHair
         public HairGroup[] Group = Array.Empty<HairGroup>();
         public sbyte[] SideOf = Array.Empty<sbyte>();
         internal int[] Piece = Array.Empty<int>();
+        /// <summary>0.2.30: a point left as made that lies against held hair goes with it this much (0 to 1), on that hair's side -
+        /// so layered strands don't pull apart and show a line between them.</summary>
+        public float[] Follow = Array.Empty<float>();
+        internal sbyte[] FollowSide = Array.Empty<sbyte>();
     }
 
     sealed class Piece
@@ -120,6 +124,33 @@ public sealed class HeldHair
     }
 
     float U(float y) => (_top - y) / _span;
+
+    /// <summary>0.2.22: only the front is held; the rest stays as it was made (HairSettings.HeldFrontOnly).</summary>
+    public bool FrontOnly;
+
+    /// <summary>0.2.26: before the front is held, the front strands hand their head (j_kao) share to the front hair
+    /// bones as they hang down: from 22 cm below the hair's top, fully by 34 cm, each to its own side (the way
+    /// a well-moving example's front is weighted). Without it the top of the held front stays half on the head and the
+    /// front swings stiffly - the step that made a tried front right (Dec 16, 2026). In the model's own
+    /// space: p as read from the file, top = the highest point of its first level of detail. Only for a mesh whose
+    /// bones include a front hair bone.</summary>
+    public static Dictionary<string, float> FreeFront(Dictionary<string, float> w, Vector3 p, float top, bool hasL, bool hasR)
+    {
+        const float Start = 0.22f, Fade = 0.12f;
+        if (p.Z <= 0.04f || (!hasL && !hasR) || !w.TryGetValue("j_kao", out float kao) || kao <= 0f) return w;
+        float t = Math.Clamp((top - p.Y - Start) / Fade, 0f, 1f);
+        t = t * t * (3 - 2 * t);
+        if (t <= 0f) return w;
+        float wl = hasL ? w.GetValueOrDefault("j_kami_f_l") : 0f, wr = hasR ? w.GetValueOrDefault("j_kami_f_r") : 0f;
+        if (wl + wr <= 0f) { if (p.X >= 0 && hasL) wl = 1; else if (hasR) wr = 1; else wl = 1; }
+        float give = kao * t, gl = give * wl / (wl + wr);
+        var d = new Dictionary<string, float>(w);
+        d["j_kao"] = kao - give;
+        if (gl > 0) d["j_kami_f_l"] = d.GetValueOrDefault("j_kami_f_l") + gl;
+        if (give - gl > 0) d["j_kami_f_r"] = d.GetValueOrDefault("j_kami_f_r") + give - gl;
+        foreach (var k in d.Where(kv => kv.Value <= 1e-6f).Select(kv => kv.Key).ToList()) d.Remove(k);
+        return d;
+    }
 
     /// <summary>Sorts one level of detail's parts; strokes = the Groups brush's, in order.</summary>
     public void Sort(IReadOnlyList<Part> parts, IReadOnlyList<Stroke> strokes)
@@ -168,6 +199,9 @@ public sealed class HeldHair
                 if (pc.Group == HairGroup.AsMade && U(pc.Low) < hangs && pc.V.Average(v => pc.Part.Rig[v].Z) < _behind
                     && pc.V.Count(v => back.Contains(Cell(pc.Part.Rig[v], byIt))) >= pc.V.Count * 0.5f)
                     pc.Group = HairGroup.Back;
+        if (FrontOnly)
+            foreach (var pc in all)
+                if (pc.Group != HairGroup.Front && !pc.Split) pc.Group = HairGroup.AsMade;
         foreach (var k in strokes)
             foreach (var pc in all)
                 if (k.Hits(pc.Part.No) && pc.V.Any(v => (pc.Part.P[v] - k.Center).LengthSquared() <= k.Radius * k.Radius)) { pc.Group = k.Group; pc.Split = false; }
@@ -183,6 +217,41 @@ public sealed class HeldHair
             }
             if (pc.Split) foreach (int v in pc.V) pc.Part.Piece[v] = -1;   // told by Weights to blend over the split
         }
+        Stick(parts);
+    }
+
+    /// <summary>Points left as made that lie against held hair in front go with it: fully within 8 mm of a held point, fading out
+    /// by 2.5 cm. Their weights then blend into the held hair's (Weights), which change smoothly with height, so layers move as one.</summary>
+    static void Stick(IReadOnlyList<Part> parts)
+    {
+        const float full = 0.008f, none = 0.025f;
+        var held = new Dictionary<(int, int, int), List<(Vector3 p, sbyte side)>>();
+        static (int, int, int) Cell(Vector3 p) => ((int)MathF.Floor(p.X / none), (int)MathF.Floor(p.Y / none), (int)MathF.Floor(p.Z / none));
+        foreach (var part in parts)
+        {
+            part.Follow = new float[part.P.Length]; part.FollowSide = new sbyte[part.P.Length];
+            for (int v = 0; v < part.P.Length; v++)
+                if (part.Group[v] == HairGroup.Front)
+                {
+                    var k = Cell(part.Rig[v]);
+                    if (!held.TryGetValue(k, out var l)) held[k] = l = new();
+                    l.Add((part.Rig[v], part.SideOf[v]));
+                }
+        }
+        if (held.Count == 0) return;
+        foreach (var part in parts)
+            for (int v = 0; v < part.P.Length; v++)
+            {
+                if (part.Group[v] != HairGroup.AsMade || part.Piece[v] < 0) continue;
+                var p = part.Rig[v]; var (x, y, z) = Cell(p);
+                float best = none; sbyte side = 0;
+                for (int i = -1; i <= 1; i++) for (int j = -1; j <= 1; j++) for (int k = -1; k <= 1; k++)
+                    if (held.TryGetValue((x + i, y + j, z + k), out var l))
+                        foreach (var (q, sd) in l) { float d = (q - p).Length(); if (d < best) { best = d; side = sd; } }
+                if (best >= none) continue;
+                part.Follow[v] = 1f - Ease((best - full) / (none - full));
+                part.FollowSide[v] = side;
+            }
     }
 
     float UBack(float y) => (_backTop - y) / _backSpan;
@@ -241,7 +310,7 @@ public sealed class HeldHair
         {
             float f = Ease((p.Z - _zSplit + 0.03f) / 0.06f);            // one sheet round the head: eased from behind to in front
             var r = new Dictionary<string, float>(StringComparer.Ordinal);
-            Add(r, FrontAt(p, 0), f); Add(r, BackAt(p), 1f - f);
+            Add(r, FrontAt(p, 0), f); Add(r, FrontOnly ? Hair.Retarget(part.Own[v], _rig, p, null, out _) : BackAt(p), 1f - f);
             return r;
         }
         return part.Group[v] switch
@@ -249,8 +318,19 @@ public sealed class HeldHair
             HairGroup.Front => FrontAt(p, part.SideOf[v]),
             HairGroup.Back => BackAt(p),
             HairGroup.Head => new Dictionary<string, float>(StringComparer.Ordinal) { [Kao] = 1f },
+            _ when v < part.Follow.Length && part.Follow[v] > 0.001f => Stuck(part, v),
             _ => Hair.Retarget(part.Own[v], _rig, p, null, out _),      // bones you don't have: their plain stand-in, else the head
         };
+    }
+
+    /// <summary>A point as made that lies against held hair: its own weights blended into the held hair's at that spot.</summary>
+    Dictionary<string, float> Stuck(Part part, int v)
+    {
+        var p = part.Rig[v]; float f = part.Follow[v];
+        var r = new Dictionary<string, float>(StringComparer.Ordinal);
+        Add(r, FrontAt(p, part.FollowSide[v]), f);
+        Add(r, Hair.Retarget(part.Own[v], _rig, p, null, out _), 1f - f);
+        return r;
     }
 
     static void Add(Dictionary<string, float> to, Dictionary<string, float> w, float f)
@@ -312,6 +392,36 @@ public sealed class HeldHair
     public static List<int> OwnSkels(MdlFile m) =>
         m.BoneNames.Where(n => !HairBonePlan.Ours.IsMatch(n)).Select(HairRig.ExParts).Where(x => x != null)
             .Select(x => int.TryParse(x!.Value.num, out int n) ? n : 0).Where(n => n > 0 && n != Skel && n != BackSkel).Distinct().OrderBy(n => n).ToList();
+
+    /// <summary>0.2.23: the hair hanging well below the head behind it rides bones of its own hairstyle skeletons (not the side hair's or
+    /// the back hair's) almost fully: it already sways the way its maker meant, so Held leaves it be (Only the front). Hair still partly
+    /// on the head down there (a third of Cvnty Ombre Pigtailz's tails) is stiff, and Held does it better. kao: the head bone at rest.</summary>
+    public static bool BackRidesOwn(MdlFile m, Vector3 kao)
+    {
+        var own = OwnSkels(m).Select(n => $"j_ex_h{n:D4}_").ToList();
+        if (own.Count == 0) return false;
+        int behind = 0, rides = 0;
+        foreach (int mi in m.LodMeshes(0))
+        {
+            var pe = m.Element(mi, VUsage.Position);
+            if (pe == null) continue;
+            var table = m.BoneTables[m.Meshes[mi].BoneTableIndex];
+            for (int v = 0; v < m.Meshes[mi].VertexCount; v++)
+            {
+                var p = m.ReadVec(mi, pe, v);
+                if (p.Z > kao.Z - 0.04f || p.Y > kao.Y - 0.25f) continue;        // behind the head and hanging well below it
+                behind++;
+                int on = 0, all = 0;
+                foreach (var (sl, w) in m.ReadWeights(mi, v))
+                {
+                    all += w;
+                    if (sl < table.Count && m.BoneNames[table[sl]] is var b && own.Any(o => b.StartsWith(o, StringComparison.Ordinal)) && !HairBonePlan.Ours.IsMatch(b)) on += w;
+                }
+                if (all > 0 && on * 10 >= all * 8) rides++;
+            }
+        }
+        return behind >= 200 && rides >= behind * 0.4f;
+    }
 
     /// <summary>0.2.19: hair made for the back hair's bones (or the same ones mirrored, h0175). Those lean out behind and sink under
     /// nearly their full weight with nothing holding their shape, and hair made for them is drawn standing off to allow for it.</summary>

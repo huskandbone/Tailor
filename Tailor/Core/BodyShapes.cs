@@ -6,6 +6,7 @@
 //   upper chest  a capsule across the slope between collarbones and breasts, on the upper spine (0.2.4)
 //   upper back   a capsule across the shoulder blades, on the upper spine (0.2.4)
 //   butt         a ball each, on the butt bones when the body has them (0.2.4)
+//   arms         a capsule along each upper arm and forearm, on that arm bone (0.2.22: hair held in front went through them)
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -21,7 +22,7 @@ public sealed record BodyShape(string Name, string Bone, Vector3 Offset, float R
     public bool IsCapsule => Bone2 != null;
     /// <summary>The part of the body it keeps hair off, for notes.</summary>
     public string Part => Name.StartsWith("tlr_mune_c") ? "upper chest" : Name.StartsWith("tlr_mune_") ? "chest"
-                        : Name.StartsWith("tlr_sebo") ? "upper back" : Name.StartsWith("tlr_shiri_") ? "butt" : Name;
+                        : Name.StartsWith("tlr_sebo") ? "upper back" : Name.StartsWith("tlr_shiri_") ? "butt" : Name.StartsWith("tlr_ude_") ? "arms" : Name;
     /// <summary>How far a point is from the shape's surface (below 0: inside it), at rest.</summary>
     public float Distance(Vector3 p)
     {
@@ -59,7 +60,7 @@ public static class BodyShapes
 
     /// <summary>Tailor's body shapes (any version): taken off and put on again whenever the hair is rebuilt.</summary>
     public static bool IsOurs(string name) => name.StartsWith("tlr_mune_", StringComparison.Ordinal) || name.StartsWith("tlr_sebo", StringComparison.Ordinal)
-                                           || name.StartsWith("tlr_shiri_", StringComparison.Ordinal);
+                                           || name.StartsWith("tlr_shiri_", StringComparison.Ordinal) || name.StartsWith("tlr_ude_", StringComparison.Ordinal);
 
     /// <summary>The bend that puts a body made for bodyRace onto a character of race (the game's own race shapes, human.pbd):
     /// null when they're the same race, or the file doesn't link them (then the body is used as it is).</summary>
@@ -85,7 +86,47 @@ public static class BodyShapes
         if (ub.Count > 0) res.AddRange(ub); else notes.Add("upper back: " + w3);
         var butt = Butt(body, rest, out var w4, margin);
         if (butt.Count == 2) res.AddRange(butt); else if (w4.Length > 0) notes.Add("butt: " + w4);
+        var arms = Arms(body, rest, out var w5, margin);
+        if (arms.Count > 0) res.AddRange(arms); else notes.Add("arms: " + w5);
         why = string.Join("; ", notes);
+        return res;
+    }
+
+    /// <summary>0.2.22: a capsule along each upper arm (j_ude_a to the elbow) and forearm (j_ude_b to the wrist), on that bone so it
+    /// moves with the arm: as thick as the arm's skin around it (the thinner third, so it doesn't stick out where the arm is flat),
+    /// its ends kept off the joints. Hair held in front of you (the game's side hair) has nothing else to keep it out of your arms.
+    /// Every one the body allows; none when the body has no arm weights.</summary>
+    public static List<BodyShape> Arms(BodyPoints body, IReadOnlyDictionary<string, Matrix4x4> rest, out string why, float margin = Margin)
+    {
+        why = "";
+        var res = new List<BodyShape>();
+        foreach (var side in new[] { "l", "r" })
+            foreach (var (part, bone, next) in new[] { ("a", $"j_ude_a_{side}", $"j_ude_b_{side}"), ("b", $"j_ude_b_{side}", $"j_te_{side}") })
+            {
+                if (!rest.TryGetValue(bone, out var r0) || !rest.TryGetValue(next, out var r1)) { why = $"your skeleton has no {bone}"; continue; }
+                Vector3 a = r0.Translation, b = r1.Translation, ab = b - a;
+                float len = ab.Length();
+                if (len < 0.05f) { why = $"{bone} is too short"; continue; }
+                var d = new List<float>();
+                for (int i = 0; i < body.P.Count; i++)
+                {
+                    if (Share(body.W[i], bone) < 0.6f) continue;
+                    var p = body.P[i];
+                    float t = Vector3.Dot(p - a, ab) / (len * len);
+                    if (t < 0.15f || t > 0.85f) continue;
+                    d.Add((p - (a + ab * t)).Length());
+                }
+                if (d.Count < 30) { why = "the body has (almost) no arm weights"; continue; }
+                d.Sort();
+                float radius = d[d.Count / 3] - margin / 2f;
+                if (radius < 0.015f || radius > 0.08f) { why = $"the fitted {(part == "a" ? "upper arm" : "forearm")} looked wrong ({radius * 100:F0} cm)"; continue; }
+                // the ends a radius in from the joints, so the elbow bends without the two capsules crossing much
+                float inset = MathF.Min(radius, len * 0.25f) / len;
+                Vector3 c0 = a + ab * inset, c1 = b - ab * inset;
+                Matrix4x4.Invert(r0, out var inv);
+                res.Add(new BodyShape($"tlr_ude_{part}_{side}", bone, Vector3.Transform(c0, inv), radius, c0, bone, Vector3.Transform(c1, inv), c1));
+            }
+        if (res.Count > 0) why = "";
         return res;
     }
 

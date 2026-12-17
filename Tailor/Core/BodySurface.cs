@@ -74,7 +74,46 @@ public sealed class BodySurface
 
     /// <summary>Adds a body model's LOD 0 meshes (use(mesh number, material,
     /// point count) picks which; default: the skin).</summary>
-    public int Add(MdlFile m, string label, Func<int, string, int, bool>? use = null)
+    public int Add(MdlFile m, string label, Func<int, string, int, bool>? use = null) => Add(m, label, use, null);
+
+    /// <summary>0.2.57: only the big pieces of each part (no laces, buckles, chains, bows): what cloth laid over it rests on.
+    /// A piece = triangles joined by their corners (or corners at the same spot); kept if it has a tenth of its part's.</summary>
+    public static BodySurface Shell(MdlFile m, Func<int, string, int, bool> use, float minShare = 0.1f)
+    {
+        var keep = new Dictionary<int, HashSet<int>>();
+        int slot = -1;
+        foreach (int mi in m.LodMeshes(0))
+        {
+            slot++;
+            var me = m.Meshes[mi]; var pe = m.Element(mi, VUsage.Position);
+            if (pe == null || me.VertexCount == 0) continue;
+            var idx = m.ReadIndices(mi);
+            var up = new int[me.VertexCount]; for (int i = 0; i < up.Length; i++) up[i] = i;
+            int Find(int x) { while (up[x] != x) { up[x] = up[up[x]]; x = up[x]; } return x; }
+            void Join(int a, int b) { a = Find(a); b = Find(b); if (a != b) up[a] = b; }
+            var at = new Dictionary<(int, int, int), int>();
+            for (int v = 0; v < me.VertexCount; v++)
+            {
+                var p = m.ReadVec(mi, pe, v);
+                var key = ((int)MathF.Round(p.X * 2000), (int)MathF.Round(p.Y * 2000), (int)MathF.Round(p.Z * 2000));
+                if (at.TryGetValue(key, out int o)) Join(v, o); else at[key] = v;
+            }
+            int nT = idx.Length / 3;
+            for (int t = 0; t < nT; t++)
+                if (idx[t * 3] < up.Length && idx[t * 3 + 1] < up.Length && idx[t * 3 + 2] < up.Length) { Join(idx[t * 3], idx[t * 3 + 1]); Join(idx[t * 3 + 1], idx[t * 3 + 2]); }
+            var count = new Dictionary<int, int>();
+            for (int t = 0; t < nT; t++) if (idx[t * 3] < up.Length) { int r = Find(idx[t * 3]); count[r] = count.GetValueOrDefault(r) + 1; }
+            var ks = new HashSet<int>();
+            for (int t = 0; t < nT; t++) if (idx[t * 3] < up.Length && count[Find(idx[t * 3])] >= nT * minShare) ks.Add(t);
+            keep[slot] = ks;
+        }
+        var s = new BodySurface();
+        s.Add(m, "shell", use, (sl, t) => keep.TryGetValue(sl, out var ks) && ks.Contains(t));
+        s.Build();
+        return s;
+    }
+
+    public int Add(MdlFile m, string label, Func<int, string, int, bool>? use, Func<int, int, bool>? keepTri)
     {
         int added = 0, slot = -1, src = Sources.Count;
         foreach (int mi in m.LodMeshes(0))
@@ -117,6 +156,7 @@ public sealed class BodySurface
             {
                 int a = idx[k], b = idx[k + 1], c = idx[k + 2];
                 if (a == b || b == c || a == c) continue;
+                if (keepTri != null && !keepTri(slot, k / 3)) continue;
                 Tris.Add((baseV + a, baseV + b, baseV + c));
                 TriSrc.Add(src);
             }

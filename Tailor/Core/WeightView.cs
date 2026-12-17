@@ -88,6 +88,16 @@ public sealed class PieceView
     /// <summary>0.2.15: what each point's piece of hair does when it's held (null: not held), and how far it's drawn pulled apart.</summary>
     public HairGroup[]? Group;
     public Vector3[]? Apart;
+    /// <summary>0.2.38: points picked with Select (drawn pink).</summary>
+    public bool[]? Marked;
+    /// <summary>0.2.53: the per-point values of the points kept from another view (map: its point -> this one's, -1 = left out).</summary>
+    public void FillFor(int[] map, PieceView from)
+    {
+        int n = P.Count;
+        float[] Pick(float[] src) { var r = new float[n]; if (src.Length == 0) return src; for (int i = 0; i < map.Length; i++) if (map[i] >= 0 && i < src.Length) r[map[i]] = src[i]; return r; }
+        for (int i = 0; i < map.Length; i++) if (map[i] >= 0) W.Add(i < from.W.Count ? from.W[i] : new Dictionary<string, float>());
+        Jiggle = Pick(from.Jiggle); Skin = Pick(from.Skin); Seam = Pick(from.Seam); Jump = Pick(from.Jump); WrongSide = Pick(from.WrongSide); Sway = Pick(from.Sway);
+    }
     /// <summary>Takes the held hair's groups from the edit; apart: draws the front hair out to its sides and the back hair up.</summary>
     public void SetGroups(Dictionary<int, (HairGroup[] group, sbyte[] side)> groups, bool apart)
     {
@@ -301,7 +311,7 @@ public static class WeightView
     public static byte[] Render(BodySurface body, float[]? bodyVals, PieceView? piece, ViewMode mode, ViewCam cam,
                                 int w, int h, out int[] pick, out ViewFrame frame, bool zoomToPiece = true, int ss = 2,
                                 IReadOnlyList<BodySurface>? extras = null, int selected = -1, Vector3? focus = null,
-                                IReadOnlySet<string>? swayOn = null)
+                                IReadOnlySet<string>? swayOn = null, int others = 0, bool drawBody = true)
     {
         float zoom = cam.Zoom;
         int W2 = w * ss, H2 = h * ss;
@@ -349,6 +359,14 @@ public static class WeightView
         }
         Vector3 PieceColour(int i)
         {
+            if (piece!.Marked is { } mk && i < mk.Length && mk[i]) return new Vector3(1f, 0.42f, 0.72f);
+            var c = PieceColourOf(i);
+            // 0.2.39: a part picked - in the colour views the others go grey, so it's clear which part the brushes work on
+            if (selected >= 0 && mode != ViewMode.Place && piece.Where[i].part != selected) c = Vector3.Lerp(c, new Vector3(0.5f, 0.5f, 0.55f), 0.8f);
+            return c;
+        }
+        Vector3 PieceColourOf(int i)
+        {
             switch (mode)
             {
                 case ViewMode.Jiggle: return Heat(piece!.Jiggle[i] / PieceView.JiggleScale);
@@ -368,7 +386,7 @@ public static class WeightView
             }
         }
 
-        void DrawMesh(List<Vector3> P, List<(int a, int b, int c)> tris, Func<int, Vector3> colour, float bias, int pickBase, bool isPiece)
+        void DrawMesh(List<Vector3> P, List<(int a, int b, int c)> tris, Func<int, Vector3> colour, float bias, int pickBase, bool isPiece, float ghost = 0f)
         {
             var sp = new (float x, float y, float z)[P.Count];
             var vc = new Vector3[P.Count];
@@ -399,8 +417,14 @@ public static class WeightView
                         float z = w0 * A.z + w1 * B.z + w2 * C.z + bias;
                         int k = y * W2 + x;
                         if (z <= depth[k]) continue;
-                        depth[k] = z;
                         var cl = (vc[a] * w0 + vc[b] * w1 + vc[c] * w2) * shade;
+                        if (ghost > 0f)
+                        {
+                            // 0.2.35: the other parts, faded over what's behind them (not picked, nothing hidden behind them)
+                            col[3 * k] += (cl.X - col[3 * k]) * ghost; col[3 * k + 1] += (cl.Y - col[3 * k + 1]) * ghost; col[3 * k + 2] += (cl.Z - col[3 * k + 2]) * ghost;
+                            continue;
+                        }
+                        depth[k] = z;
                         col[3 * k] = cl.X; col[3 * k + 1] = cl.Y; col[3 * k + 2] = cl.Z;
                         int near = w0 >= w1 && w0 >= w2 ? a : (w1 >= w2 ? b : c);
                         pk[k] = isPiece ? -2 - near : (pickBase < 0 ? -1 : near);
@@ -409,11 +433,21 @@ public static class WeightView
             }
         }
 
-        DrawMesh(body.P, body.Tris, BodyColour, 0f, 0, false);
+        if (drawBody) DrawMesh(body.P, body.Tris, BodyColour, 0f, 0, false);      // 0.2.50: the body can be hidden
         if (extras != null)
             foreach (var x in extras)
                 if (!ReferenceEquals(x, body) && !x.Empty) DrawMesh(x.P, x.Tris, _ => dimBody ? new Vector3(0.42f) : new Vector3(0.72f), 0f, -1, false);
-        if (piece != null && mode != ViewMode.BodyPhysics) DrawMesh(piece.P, piece.Tris, PieceColour, 0.003f, 0, true);
+        if (piece != null && mode != ViewMode.BodyPhysics)
+        {
+            if (others == 0 || selected < 0) DrawMesh(piece.P, piece.Tris, PieceColour, 0.003f, 0, true);
+            else
+            {
+                // 0.2.35: only the picked part as it is; the other parts faded (1) or left out (2), so it's easy to reach
+                var mine = piece.Tris.Where(t => piece.Where[t.a].part == selected).ToList();
+                DrawMesh(piece.P, mine, PieceColour, 0.003f, 0, true);
+                if (others == 1) DrawMesh(piece.P, piece.Tris.Where(t => piece.Where[t.a].part != selected).ToList(), PieceColour, 0.003f, 0, true, 0.25f);
+            }
+        }
 
         // down-sample
         var img = new byte[w * h * 4];

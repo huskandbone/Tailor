@@ -39,10 +39,26 @@ public sealed class HairSettings
     /// piece; none = any hair near it). A point that some bone is set to carries only on those bones; other points only on the
     /// bones left on "any".</summary>
     public Dictionary<string, string> BoneHair = new(StringComparer.Ordinal);
+    /// <summary>0.2.22, Held: only the hair that hangs in front goes on the game's bones; everything else keeps the weights it was
+    /// made with, and the bones it came with keep their physics as they are.</summary>
+    public bool HeldFrontOnly;
+    /// <summary>0.2.23: how free the hair in front of your face and chest gets, against the rest (1 = the same). Short hair that
+    /// moves well sways about half as much in front as behind (examples measured: 25-52% at the front's tips, 45-76% at the back's).</summary>
+    public float FrontFree = 1f;
+    /// <summary>0.2.25: the clean-up rules on the hair's weights (HairCleanup).</summary>
+    public HairClean Clean = new();
+
+    /// <summary>0.2.23: short hair, from two short example hairs: about 90% stays with the head - the crown
+    /// all of it - and only the band from the chin to the neck sways, the ends about 60% at the back and less in front.</summary>
+    public void UseShort() { StiffMm = 40f; LoosenMm = 140f; Curve = 1.5f; EndsFree = 0.6f; FrontFree = 0.6f; }
+    public bool IsShort => StiffMm == 40f && LoosenMm == 140f && Curve == 1.5f && EndsFree == 0.6f && FrontFree == 0.6f;
+    /// <summary>The settings fresh weights start with.</summary>
+    public void UseLong() { StiffMm = 20f; LoosenMm = 120f; Curve = 1f; EndsFree = 1f; FrontFree = 1f; }
     public HairSettings Clone()
     {
         var c = (HairSettings)MemberwiseClone();
         c.BoneHair = new Dictionary<string, string>(BoneHair, StringComparer.Ordinal);
+        c.Clean = (Clean ?? new()).Clone();
         return c;
     }
 
@@ -247,6 +263,14 @@ public sealed class HairModel
     readonly List<(int bone, Vector3 a, Vector3 b)> _segs = new();
     Vector3[] _rootHead = Array.Empty<Vector3>(), _udir = Array.Empty<Vector3>();
     float[] _follow = Array.Empty<float>(), _reach = Array.Empty<float>();      // 0.1.19: per bone (hand-placed locks)
+    float _faceZ;                                                               // 0.2.23: the head bone's depth (FrontFree)
+    /// <summary>0.2.23: FrontFree at a point: 1 behind the face, eased to FrontFree from 3 to 6 cm in front of the head bone.</summary>
+    float Front(Vector3 p, HairSettings s)
+    {
+        if (s.FrontFree == 1f) return 1f;
+        float t = Math.Clamp((p.Z - _faceZ - 0.03f) / 0.03f, 0f, 1f);
+        return 1f + (s.FrontFree - 1f) * t * t * (3f - 2f * t);
+    }
     // 0.1.25, bands: each way down a lock (root to a last bone), and its bones' stretches along it (from, to)
     sealed class BandPath
     {
@@ -271,6 +295,7 @@ public sealed class HairModel
         var S = rig.Moving().Select(b => b.Name).Where(n => n != "j_kao").ToList();
         if (S.Count == 0) return null;
         var hm = new HairModel();
+        hm._faceZ = rig.KaoRest.Translation.Z;
         hm.Bones.AddRange(S);
         var set = new HashSet<string>(S, StringComparer.Ordinal);
         foreach (var n in S) hm._head[n] = rig.Bones[n].Head;
@@ -469,7 +494,7 @@ public sealed class HairModel
             float along = Vector3.Dot(p - _rootHead[j], _udir[j]);
             float t = Math.Clamp((along * 1000f - s.StiffMm) / MathF.Max(1e-6f, s.LoosenMm), 0f, 1f);
             if (s.Curve != 1f && t > 0) t = MathF.Pow(t, s.Curve);
-            row[j] = W[j] / sw * t * s.EndsFree * _follow[j] * Edge(_reach[j] > 0 ? D[j] / _reach[j] : 0f);
+            row[j] = W[j] / sw * t * s.EndsFree * Front(p, s) * _follow[j] * Edge(_reach[j] > 0 ? D[j] / _reach[j] : 0f);
             tot += row[j];
         }
         row[nb] = Math.Clamp(1f - tot, 0f, 1f);       // j_kao
@@ -542,7 +567,7 @@ public sealed class HairModel
             {
                 if (share[k] <= 0) continue;
                 int j = path.Bones[k];
-                float x = wc[c] / swc * share[k] / ssum * t * s.EndsFree * _follow[j] * edge;
+                float x = wc[c] / swc * share[k] / ssum * t * s.EndsFree * Front(p, s) * _follow[j] * edge;
                 row[j] += x;
                 tot += x;
             }
@@ -750,6 +775,30 @@ public static class Hair
             changed = true;
         }
         return res ?? w;
+    }
+
+    /// <summary>0.2.25: every LOD 0 point in rig space with its weights (bone -> share of 1).</summary>
+    public static List<(Vector3 p, Dictionary<string, float> w)> RigPointsWeighted(MdlFile m, HairRig rig)
+    {
+        var res = new List<(Vector3, Dictionary<string, float>)>();
+        foreach (int mi in m.LodMeshes(0))
+        {
+            var pe = m.Element(mi, VUsage.Position);
+            if (pe == null) continue;
+            var me = m.Meshes[mi];
+            var table = me.BoneTableIndex < m.BoneTables.Count ? m.BoneTables[me.BoneTableIndex] : null;
+            for (int v = 0; v < me.VertexCount; v++)
+            {
+                var p4 = m.ReadVec(mi, pe, v);
+                var w = new Dictionary<string, float>(StringComparer.Ordinal);
+                if (table != null)
+                    foreach (var (sl, x) in m.ReadWeights(mi, v))
+                        if (x > 0 && sl < table.Count && table[sl] < m.BoneNames.Count) w[m.BoneNames[table[sl]]] = w.GetValueOrDefault(m.BoneNames[table[sl]]) + x / 255f;
+                var p = new Vector3(p4.X, p4.Y, p4.Z);
+                res.Add((rig.ToRig != null ? rig.Point(p, w) : p, w));
+            }
+        }
+        return res;
     }
 
     /// <summary>Every LOD 0 point of a hair in rig space (bent into your race when it's made for another) - where new bones go.</summary>

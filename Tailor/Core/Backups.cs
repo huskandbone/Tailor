@@ -165,9 +165,12 @@ public sealed class BackupStore
     /// file should be now - if any changed on disk since, nothing is written. If a write fails, the files already
     /// written are put back.</summary>
     public BackupEntry SaveSet(string modRoot, string modDir, string modName, IReadOnlyDictionary<string, byte[]> files,
-                               IReadOnlyDictionary<string, string> expectedSha, string note)
+                               IReadOnlyDictionary<string, string> expectedSha, string note, IEnumerable<string>? remove = null)
     {
-        var rels = files.Keys.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
+        // 0.2.23, remove: files to take out of the mod (backed up with the rest; restoring the set puts them back)
+        var gone = new HashSet<string>((remove ?? Enumerable.Empty<string>()).Where(r => !files.ContainsKey(r) && System.IO.File.Exists(Path.Combine(modRoot, r))),
+                                       StringComparer.OrdinalIgnoreCase);
+        var rels = files.Keys.Concat(gone).OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
         var current = new List<byte[]?>();
         foreach (var rel in rels)
         {
@@ -184,8 +187,8 @@ public sealed class BackupStore
                 throw new IOException($"{rel} changed on disk since it was looked at - look again first.");
             current.Add(cur);
         }
-        var entry = BackupSet(modDir, modName, rels, current, rels.Select(r => Sha(files[r])).ToList(), note);
-        try { WriteAll(modRoot, rels, rels.Select(r => (byte[]?)files[r]).ToList(), current); }
+        var entry = BackupSet(modDir, modName, rels, current, rels.Select(r => gone.Contains(r) ? "" : Sha(files[r])).ToList(), note);
+        try { WriteAll(modRoot, rels, rels.Select(r => gone.Contains(r) ? null : (byte[]?)files[r]).ToList(), current); }
         catch { DropIfUnchanged(entry, modRoot); throw; }
         return entry;
     }
