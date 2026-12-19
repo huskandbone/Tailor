@@ -1,15 +1,17 @@
 # Changelog
 
-## 0.2.88
+## 0.2.89
 
 Everything new since 0.2.64:
 
 - **Held works on short hair:** bobs, ear length and anything down to the neck. The top stays with your head and only the
   ends sway. Pick from the game's own short hair bones, and set how much the ends sway. Long hair on Held is as it was.
   The Bones tab now says what Held does and how it works.
+- **Smooth shape really smooths:** dents and ridges as wide as the brush go, in a click or two, and the shading follows.
+- **Bangs sway too:** a tick under Held for long hair whose bangs stay stiff on your head. Only their ends sway.
 - **Refit by body:** pick a body by name (Neolithe, Bibo+, TBSE, TBSE-X, W25, Q25...), then its shape. Tailor finds the ones
   you have. A refit to another body is saved as a new mod, and the one you started from stays as it is. Cloth comes out
-  smoother, and studs, buckles and bows keep their shape.
+  smoother, and studs, buckles and bows keep their shape. The skin is the new body's own shape, at the biggest sizes too.
 - **Fix clipping** covers the skin that shows without leaving a bump, and **Fix all clipping** does the whole piece at once.
 - **Brushes on your character:** they work in the game as well as in the body view (hold Alt to move the camera). New Relax
   and Bridge brushes, a Limit on how far they may move anything, Redo, and Shift-click to lock a part.

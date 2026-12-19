@@ -592,8 +592,8 @@ public sealed class BodyView : IDisposable
                               "body (Smooth shape keeps the curves). Strength = how quickly it works."),
         (Tool.Bridge, "Bridge", "Paint across a hollow - a crease, the dip between two shapes: the cloth stretches straight over it.\n" +
                                 "It only ever lifts, never pushes cloth into the body. Strength = how far it reaches across."),
-        (Tool.SmoothShape, "Smooth shape", "Click (or drag) over bumps, dents or a ridge left by other fixes: the cloth's shape evens out with the\n" +
-                                           "cloth around it, without shrinking onto the body."),
+        (Tool.SmoothShape, "Smooth shape", "Click (or drag) over bumps, dents or a ridge: the cloth under the brush is laid in one clean curve from the\n" +
+                                           "cloth around it. It doesn't shrink and doesn't go into your skin. Make the brush bigger than the bump;\nStrength = how much of it goes with each click."),
         (Tool.MatchSkin, "Match skin", "Click (or drag): the cloth under the brush takes the weights of the skin under it - fixes spots that\ndon't move with the body (skin poking through when you move). Softly blended at the edge."),
         (Tool.Smooth, "Smooth weights", "Click (or drag): evens out the weights under the brush with their neighbours - fixes stretching\nand tearing spots."),
         (Tool.BlurBounce, "Blur bounce", "Click (or drag) over a hard edge in the breasts' bounce (Piece: jiggle shows it): the bounce fades out\n" +
@@ -1187,7 +1187,7 @@ public sealed class BodyView : IDisposable
             case Tool.PushOut: stroke.Kind = StrokeKind.Push; stroke.Amount = Math.Clamp(BrushCm * 0.0015f, 0.001f, 0.005f); break;
             case Tool.PullIn: stroke.Kind = StrokeKind.Push; stroke.Amount = -Math.Clamp(BrushCm * 0.0015f, 0.001f, 0.005f); break;
             case Tool.FixClip: stroke.Kind = StrokeKind.FixClip; stroke.Amount = 0.0015f; stroke.Soft = SoftCm / 100f; break;
-            case Tool.SmoothShape: stroke.Kind = StrokeKind.SmoothShape; break;
+            case Tool.SmoothShape: stroke.Kind = StrokeKind.SmoothShape; stroke.Fair = true; break;
             case Tool.Relax: stroke.Kind = StrokeKind.Relax; break;
             case Tool.Bridge: stroke.Kind = StrokeKind.Bridge; break;
             case Tool.MatchSkin: stroke.Kind = StrokeKind.CopySkin; stroke.Against = MatchFrom; break;

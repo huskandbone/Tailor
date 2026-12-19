@@ -112,6 +112,7 @@ public sealed class HeldHair
         /// so layered strands don't pull apart and show a line between them.</summary>
         public float[] Follow = Array.Empty<float>();
         internal sbyte[] FollowSide = Array.Empty<sbyte>();
+        internal float[] Bangs = Array.Empty<float>();                  // 0.2.89: how much each point of the bangs sways
     }
 
     sealed class Piece
@@ -151,6 +152,65 @@ public sealed class HeldHair
 
     /// <summary>0.2.22: only the front is held; the rest stays as it was made (HairSettings.HeldFrontOnly).</summary>
     public bool FrontOnly;
+
+    /// <summary>0.2.89: bangs made to stay with the head sway at their ends, as short hair's front does (HairSettings.HeldBangs;
+    /// 0: as they were made).</summary>
+    public float Bangs;
+    ShortHeld? _bangs;
+    const float BangsTo = 35f, BangsNone = 60f;                         // how far round from the front they reach, fading out (degrees)
+
+    /// <summary>How much each point of the bangs sways. A strand goes by where it ends itself (at that place across it: a sheet can be
+    /// longer at its sides), so a straight fringe over the eyes sways at its ends with longer pieces beside it. Then neighbours are
+    /// evened out, so layers stay together, and a clip or bow goes with the hair it sits on, as one.</summary>
+    void FindBangs(IReadOnlyList<Part> parts, List<Piece> all)
+    {
+        _bangs = null; foreach (var part in parts) part.Bangs = Array.Empty<float>();
+        if (Bangs <= 0f) return;
+        bool Stiff(Part part, int v) => part.Piece[v] >= 0 && part.Own[v].GetValueOrDefault(Kao) > 0.95f && ShortHeld.Off(_rig, part.Rig[v]) < BangsNone;
+        var mine = all.Where(x => x.Group == HairGroup.AsMade && !x.Split).Select(x => (x.Part, V: x.V.Where(v => Stiff(x.Part, v)).ToList())).Where(x => x.V.Count > 0).ToList();
+        _bangs = ShortHeld.Bangs(_rig, mine.SelectMany(x => x.V.Select(v => x.Part.Rig[v])).ToList()); if (_bangs == null) return;
+        foreach (var part in parts) part.Bangs = new float[part.P.Length];
+        const float across = 0.01f, even = 0.012f, near = 0.03f, strand = 0.04f;
+        var cells = new Dictionary<(int, int, int), List<(Vector3 p, float s)>>();
+        static (int, int, int) Cell(Vector3 p) => ((int)MathF.Floor(p.X / near), (int)MathF.Floor(p.Y / near), (int)MathF.Floor(p.Z / near));
+        foreach (var (part, vs) in mine)
+        {
+            if (vs.Max(v => part.Rig[v].Y) - vs.Min(v => part.Rig[v].Y) < strand) continue;        // a clip, a bow, a bit of a tip
+            var low = new Dictionary<int, float>();
+            foreach (int v in vs) { int c = (int)MathF.Floor(part.Rig[v].X / across); low[c] = MathF.Min(low.GetValueOrDefault(c, float.MaxValue), part.Rig[v].Y); }
+            float LowAt(int c) => MathF.Min(low.GetValueOrDefault(c, float.MaxValue), MathF.Min(low.GetValueOrDefault(c - 1, float.MaxValue), low.GetValueOrDefault(c + 1, float.MaxValue)));
+            foreach (int v in vs)
+            {
+                var p = part.Rig[v]; float s = _bangs.SwayAt(p, LowAt((int)MathF.Floor(p.X / across)));
+                var k = Cell(p); if (!cells.TryGetValue(k, out var l)) cells[k] = l = new(); l.Add((p, s));
+            }
+        }
+        float Around(Vector3 p, float r)
+        {
+            var (x, y, z) = Cell(p); double sum = 0, tot = 0;
+            for (int a = -1; a <= 1; a++) for (int b = -1; b <= 1; b++) for (int c = -1; c <= 1; c++)
+                if (cells.TryGetValue((x + a, y + b, z + c), out var l))
+                    foreach (var (q, s) in l) { float d = 1f - (q - p).LengthSquared() / (r * r); if (d > 0f) { sum += s * d * d; tot += d * d; } }
+            return tot > 0 ? (float)(sum / tot) : 0f;
+        }
+        System.Threading.Tasks.Parallel.ForEach(mine, x =>
+        {
+            foreach (int v in x.V) x.Part.Bangs[v] = Around(x.Part.Rig[v], even) is var s && s > 0f ? s : Around(x.Part.Rig[v], near);
+            if (x.V.Max(v => x.Part.Rig[v].Y) - x.V.Min(v => x.Part.Rig[v].Y) >= strand) return;
+            float one = x.V.Average(v => x.Part.Bangs[v]); foreach (int v in x.V) x.Part.Bangs[v] = one;
+        });
+    }
+
+    /// <summary>A point's weights as it was made; bangs: what they leave on the head sways with the front bone, more toward their
+    /// ends. Bangs their maker gave a sway of their own keep it.</summary>
+    Dictionary<string, float> AsMade(Part part, int v)
+    {
+        var p = part.Rig[v]; var w = Hair.Retarget(part.Own[v], _rig, p, null, out _);      // bones you don't have: their plain stand-in, else the head
+        if (_bangs == null || v >= part.Bangs.Length || part.Bangs[v] <= 0f || part.Group[v] != HairGroup.AsMade) return w;
+        float head = w.GetValueOrDefault(Kao), f = Math.Clamp(part.Bangs[v] * Bangs, 0f, 1f) * (1f - Ease((ShortHeld.Off(_rig, p) - BangsTo) / (BangsNone - BangsTo)));
+        if (f <= 0.002f) return w;
+        return new Dictionary<string, float>(w, StringComparer.Ordinal) { [Kao] = head * (1f - f), [_bangs.Front] = w.GetValueOrDefault(_bangs.Front) + head * f };
+    }
 
     /// <summary>0.2.26: before the front is held, the front strands hand their head (j_kao) share to the front hair
     /// bones as they hang down: from 22 cm below the hair's top, fully by 34 cm, each to its own side (the way
@@ -241,6 +301,7 @@ public sealed class HeldHair
             }
             if (pc.Split) foreach (int v in pc.V) pc.Part.Piece[v] = -1;   // told by Weights to blend over the split
         }
+        FindBangs(parts, all);
         Stick(parts);
     }
 
@@ -334,7 +395,7 @@ public sealed class HeldHair
         {
             float f = Ease((p.Z - _zSplit + 0.03f) / 0.06f);            // one sheet round the head: eased from behind to in front
             var r = new Dictionary<string, float>(StringComparer.Ordinal);
-            Add(r, FrontAt(p, 0), f); Add(r, FrontOnly ? Hair.Retarget(part.Own[v], _rig, p, null, out _) : BackAt(p), 1f - f);
+            Add(r, FrontAt(p, 0), f); Add(r, FrontOnly ? AsMade(part, v) : BackAt(p), 1f - f);
             return r;
         }
         return part.Group[v] switch
@@ -343,7 +404,7 @@ public sealed class HeldHair
             HairGroup.Back => BackAt(p),
             HairGroup.Head => new Dictionary<string, float>(StringComparer.Ordinal) { [Kao] = 1f },
             _ when v < part.Follow.Length && part.Follow[v] > 0.001f => Stuck(part, v),
-            _ => Hair.Retarget(part.Own[v], _rig, p, null, out _),      // bones you don't have: their plain stand-in, else the head
+            _ => AsMade(part, v),
         };
     }
 
@@ -353,7 +414,7 @@ public sealed class HeldHair
         var p = part.Rig[v]; float f = part.Follow[v];
         var r = new Dictionary<string, float>(StringComparer.Ordinal);
         Add(r, FrontAt(p, part.FollowSide[v]), f);
-        Add(r, Hair.Retarget(part.Own[v], _rig, p, null, out _), 1f - f);
+        Add(r, AsMade(part, v), 1f - f);
         return r;
     }
 
@@ -406,9 +467,11 @@ public sealed class HeldHair
         public byte[] Sklb = Array.Empty<byte>(), Phyb = Array.Empty<byte>();
         /// <summary>The physics aren't the game's any more: they need a file of their own.</summary>
         public bool Changed;
+        /// <summary>0.2.89: a short hairstyle's, for the bangs.</summary>
+        public bool ForBangs;
         public bool Takes(string bone) => Skel == BackSkel ? Back.Contains(bone)
             : bone.StartsWith($"j_ex_h{Skel:D4}_", StringComparison.Ordinal) && !HairBonePlan.Ours.IsMatch(bone);
-        internal string Says => Skel == HeldHair.Skel ? "the game's side hair bones" : Skel == BackSkel ? "the game's back hair bones" + (Changed ? " (keeping its shape)" : "") : $"bones it came with (h{Skel:D4})";
+        internal string Says => Skel == HeldHair.Skel ? "the game's side hair bones" : Skel == BackSkel ? "the game's back hair bones" + (Changed ? " (keeping its shape)" : "") : ForBangs ? $"a short hairstyle's for the bangs (h{Skel:D4})" : $"bones it came with (h{Skel:D4})";
     }
 
     /// <summary>0.2.17: the hair skeletons a hair's own bones are from, by their names (a mashup can have several), besides the two

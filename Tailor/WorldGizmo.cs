@@ -2,8 +2,7 @@
 // gizmo as the body view, drawn over the game on the part picked in Which part.
 // It sits on the bone the part mostly hangs from (bent for your race when the
 // piece is made for another). While dragging it holds still (your idle doesn't
-// nudge the edit) and a dotted outline shows where the part is going; letting
-// go puts the change into the preview.
+// nudge the edit); letting go puts the change into the preview.
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -26,7 +25,6 @@ namespace Tailor;
 public sealed unsafe partial class WorldGizmo : IDisposable
 {
     public const int GizmoId = 0x7A11;              // the body view's is BodyView.GizmoId
-    const int MaxPts = 2000, MaxDraw = 6000;        // points kept per part / dots drawn per frame
     const ImGuiWindowFlags Flags = ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoBackground | ImGuiWindowFlags.NoInputs
         | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoBringToFrontOnFocus | ImGuiWindowFlags.NoFocusOnAppearing
         | ImGuiWindowFlags.NoNav | ImGuiWindowFlags.NoMove;
@@ -35,11 +33,9 @@ public sealed unsafe partial class WorldGizmo : IDisposable
     /// <summary>One line for the Edits tab: what the gizmo is on, or why it isn't showing.</summary>
     public string Status = "";
 
-    // ---- the piece: pivots, a sample of its points with their weights, the bone each part mostly hangs from
+    // ---- the piece: pivots, how much hangs from each bone, the bone each part mostly hangs from
     sealed class PartSample
     {
-        public Vector3[] P = Array.Empty<Vector3>();
-        public (string bone, float w)[][] W = Array.Empty<(string, float)[]>();
         public Dictionary<string, float> Sum = new();
         public string Bone = "j_kao";
     }
@@ -51,7 +47,6 @@ public sealed unsafe partial class WorldGizmo : IDisposable
         public Vector3 WholePivot;
         public List<PartSample> Parts = new();
         public string WholeBone = "j_kao";
-        public string[]? AllBones;
     }
 
     Sample? _sample;
@@ -70,7 +65,6 @@ public sealed unsafe partial class WorldGizmo : IDisposable
     sealed class Drag
     {
         public Matrix4x4 X, F, FInv;
-        public Dictionary<string, Matrix4x4> Skin = new();
         public int Part;
         public WornModel Item = null!;
         public int Released;
@@ -191,13 +185,6 @@ public sealed unsafe partial class WorldGizmo : IDisposable
         {
             if (!open) return;
             var dl = ImGui.GetWindowDrawList();
-            // dots: where the part is going (dragging), or which part it is (mouse on the gizmo)
-            if (_drag != null || _hoverPrev)
-            {
-                var skin = _drag?.Skin ?? SkinAll(sk, smp, part, charM, chain);
-                Dots(dl, smp, part, s.Edit, skin, viewProj, vp.Pos, vp.Size, _drag != null);
-            }
-
             ImGuizmo.SetID(GizmoId);
             ImGuizmo.BeginFrame();
             ImGuizmo.SetDrawlist(dl);
@@ -213,7 +200,7 @@ public sealed unsafe partial class WorldGizmo : IDisposable
             // a drag of this gizmo starts: the mouse was on it, or clicked over the game (not on a window)
             bool mine = _hoverPrev || (ImGui.IsMouseClicked(ImGuiMouseButton.Left) && !ImGui.IsWindowHovered(ImGuiHoveredFlags.AnyWindow));
             if (_drag == null && usingNow && mine)
-                _drag = new Drag { X = X, F = F, FInv = FInv, Skin = SkinAll(sk, smp, part, charM, chain), Part = part, Item = item };
+                _drag = new Drag { X = X, F = F, FInv = FInv, Part = part, Item = item };
 
             if (_drag != null && moved && Matrix4x4.Invert(X, out var undo))
             {
@@ -259,41 +246,6 @@ public sealed unsafe partial class WorldGizmo : IDisposable
 
     static bool Finite(Vector3 v) => float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z);
 
-    // ------------------------------------------------------------------ the dotted outline
-    void Dots(ImDrawListPtr dl, Sample smp, int part, EditSettings ed, Dictionary<string, Matrix4x4> skin,
-              in Matrix4x4 viewProj, Vector2 at, Vector2 size, bool bright)
-    {
-        int total = 0;
-        for (int i = 0; i < smp.Parts.Count; i++) if (part < 0 || i == part) total += smp.Parts[i].P.Length;
-        if (total == 0) return;
-        int step = Math.Max(1, (total + MaxDraw - 1) / MaxDraw);
-        uint col = bright ? 0xE040C0FFu : 0x8040C0FFu;
-        var r = new Vector2(Math.Max(1f, ImGuiHelpers.GlobalScale));
-        var wholeX = Xform(ed.Whole, smp.WholePivot);
-        int k = 0;
-        for (int pi = 0; pi < smp.Parts.Count; pi++)
-        {
-            if (part >= 0 && pi != part) continue;
-            var ps = smp.Parts[pi];
-            var meshX = Xform(ed.For(pi), smp.Pivots.GetValueOrDefault(pi, smp.WholePivot)) * wholeX;
-            for (int i = 0; i < ps.P.Length; i++, k++)
-            {
-                if (k % step != 0) continue;
-                var q = Vector3.Transform(ps.P[i], meshX);
-                Vector3 acc = Vector3.Zero;
-                float tot = 0;
-                foreach (var (b, w) in ps.W[i])
-                    if (skin.TryGetValue(b, out var m)) { acc += Vector3.Transform(q, m) * w; tot += w; }
-                if (tot <= 1e-6f || !ToScreen(acc / tot, viewProj, at, size, out var sp)) continue;
-                dl.AddRectFilled(sp - r, sp + r, col);
-            }
-        }
-    }
-
-    /// <summary>Points go (p - pivot) x Scale x Turn + pivot + Move - as the editor does.</summary>
-    static Matrix4x4 Xform(MeshEdit e, Vector3 pivot) =>
-        Matrix4x4.CreateTranslation(-pivot) * GizmoMath.Compose(e.Move, e.Rotate, e.Scale, pivot);
-
     public static bool ToScreen(Vector3 p, in Matrix4x4 viewProj, Vector2 at, Vector2 size, out Vector2 screen)
     {
         var c = Vector4.Transform(new Vector4(p, 1f), viewProj);
@@ -301,18 +253,6 @@ public sealed unsafe partial class WorldGizmo : IDisposable
         if (c.W <= 0.001f) return false;
         screen = new Vector2(at.X + (c.X / c.W * 0.5f + 0.5f) * size.X, at.Y + (0.5f - c.Y / c.W * 0.5f) * size.Y);
         return true;
-    }
-
-    /// <summary>Bend-then-skin matrices for every bone the part (or the whole piece) uses.</summary>
-    Dictionary<string, Matrix4x4> SkinAll(RenderSkeleton* sk, Sample smp, int part, in Matrix4x4 charM, Dictionary<string, Affine>? chain)
-    {
-        IEnumerable<string> names;
-        if (part >= 0) names = smp.Parts[part].Sum.Keys;
-        else names = smp.AllBones ??= smp.Parts.SelectMany(p => p.Sum.Keys).Distinct().ToArray();
-        var res = new Dictionary<string, Matrix4x4>();
-        foreach (var n in names)
-            if (SkinMatrix(sk, n, charM, chain, out var m)) res[n] = m;
-        return res;
     }
 
     // ------------------------------------------------------------------ the piece
@@ -343,7 +283,6 @@ public sealed unsafe partial class WorldGizmo : IDisposable
         var om = orig.LodMeshes(0).ToList();
         var em = edited?.LodMeshes(0).ToList();
         var wholeSum = new Dictionary<string, float>();
-        var one = new List<(string, float)>(8);
         for (int k = 0; k < om.Count; k++)
         {
             var ps = new PartSample();
@@ -358,29 +297,14 @@ public sealed unsafe partial class WorldGizmo : IDisposable
             if (edited != null && em != null && k < em.Count && edited.Meshes[em[k]].VertexCount == me.VertexCount) { src = edited; smi = em[k]; }
             var sme = src.Meshes[smi];
             var table = sme.BoneTableIndex < src.BoneTables.Count ? src.BoneTables[sme.BoneTableIndex] : null;
-            int n = me.VertexCount, step = Math.Max(1, (n + MaxPts - 1) / MaxPts);
-            var P = new List<Vector3>(n / step + 1);
-            var W = new List<(string, float)[]>(n / step + 1);
-            for (int v = 0; v < n; v++)
-            {
-                bool keep = v % step == 0;
-                one.Clear();
-                if (table != null)
+            if (table != null)
+                for (int v = 0; v < me.VertexCount; v++)
                     foreach (var (sl, w) in src.ReadWeights(smi, v))
                     {
                         if (w == 0 || sl >= table.Count || table[sl] >= src.BoneNames.Count) continue;
                         string bn = src.BoneNames[table[sl]];
-                        float f = w / 255f;
-                        ps.Sum[bn] = ps.Sum.GetValueOrDefault(bn) + f;
-                        if (keep) one.Add((bn, f));
+                        ps.Sum[bn] = ps.Sum.GetValueOrDefault(bn) + w / 255f;
                     }
-                if (!keep) continue;
-                var p4 = orig.ReadVec(mi, pe, v);
-                P.Add(new Vector3(p4.X, p4.Y, p4.Z));
-                W.Add(one.ToArray());
-            }
-            ps.P = P.ToArray();
-            ps.W = W.ToArray();
             ps.Bone = GizmoMath.Anchor(ps.Sum);
             foreach (var kv in ps.Sum) wholeSum[kv.Key] = wholeSum.GetValueOrDefault(kv.Key) + kv.Value;
         }
@@ -529,5 +453,5 @@ public sealed unsafe partial class WorldGizmo : IDisposable
         return chain.TryGetValue("j_kao", out var k) ? k.ToMatrix() : Matrix4x4.Identity;
     }
 
-    public void Dispose() { if (_drag != null) Reset(); _drag = null; }
+    public void Dispose() { if (_drag != null) Reset(); _drag = null; _looker.Dispose(); }
 }

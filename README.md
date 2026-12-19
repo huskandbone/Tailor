@@ -29,7 +29,7 @@ Pick a piece you're wearing (from any Penumbra mod), change it, and see it chang
 
 **Hair**
 - **Bones and physics** for hair that sits still like a helmet: put it on a game hairstyle's own skeleton (Tailor picks the best fit), or give it bones of its own.
-- **Held:** long hair swings as one piece, front and back, and keeps off your body instead of sinking into it. On short hair (bobs, ear length) the top stays still and only the ends sway.
+- **Held:** long hair swings as one piece, front and back, and keeps off your body instead of sinking into it. On short hair (bobs, ear length) the top stays still and only the ends sway. Stiff bangs on long hair can sway too.
 - **Movement:** bounce, swing, weight, wind - and keep it off your body (breasts, upper chest, upper back, butt).
 - **Under hats:** pick which parts of the hair hide when you wear a hat.
 - **Another race:** make a hairstyle for another race, fitted to its head.

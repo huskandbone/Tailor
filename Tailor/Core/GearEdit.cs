@@ -67,6 +67,7 @@ public sealed class Stroke
                                          // fade at the rim), 2 point (strong in the middle only)
     public string Against = "";          // 0.2.52, FitOnto: the donor it sits on
     public bool Into;                    // 0.2.52, FitOnto: tucked in, not over
+    public bool Fair;                    // 0.2.89, SmoothShape: by Smoother (one without it is from before and comes out as it did)
     public bool Shapes => Kind is StrokeKind.Grab or StrokeKind.Push or StrokeKind.FixClip or StrokeKind.SmoothShape or StrokeKind.Strand or StrokeKind.FitOnto
                           or StrokeKind.Relax or StrokeKind.Bridge;
     public bool Hits(int part) => (Part < 0 || Part == part) && (Skip == null || Array.IndexOf(Skip, part) < 0);
@@ -229,6 +230,8 @@ public sealed class NearestCache
     public Dictionary<int, (Vector3[] move, Quaternion[] turn)>? RefitMoves;
     /// <summary>0.2.13: what each shape brush stroke does (Fix clipping, Smooth shape), worked out once on LOD 0.</summary>
     public ShapeField?[]? Fields;
+    public Shade? Shade;                                 // 0.2.89: the shading of what was smoothed
+    public readonly Dictionary<string, (long hash, ShapeField field)> FairFields = new();
     /// <summary>0.2.59: Fit onto's result per part, kept while that part's points (and what it fits onto) stay the same -
     /// so brushing or moving something else doesn't redo it. Not emptied by Clear.</summary>
     public readonly Dictionary<string, (long hash, ShapeField? field)> FitFields = new();
@@ -739,7 +742,7 @@ public static class GearEditor
     }
 
     static ShapeField?[] BuildFields(MdlFile m, IReadOnlyList<Stroke> strokes, BodySurface? body, Func<int, bool> staysPut, Func<int, int, Vector3[], Vector3[]> points,
-                                     Func<string, BodySurface?>? against = null, NearestCache? keep = null, Func<BodySurface?>? clipSkin = null)
+                                     Func<string, BodySurface?>? against = null, NearestCache? keep = null, Func<BodySurface?>? clipSkin = null, Func<int, bool>? noShade = null)
     {
         var fields = new ShapeField?[strokes.Count];
         if (!strokes.Any(k => k.Shapes)) return fields;
@@ -760,6 +763,7 @@ public static class GearEditor
                 if (idx[t] < nV && idx[t + 1] < nV && idx[t + 2] < nV && idx[t] != idx[t + 1] && idx[t + 1] != idx[t + 2] && idx[t] != idx[t + 2])
                     tris.Add((off + idx[t], off + idx[t + 1], off + idx[t + 2]));
         }
+        var was = strokes.Any(k => k.Fair) ? P.ToArray() : null; var rest = was == null ? null : Enumerable.Repeat(1f, P.Count).ToArray();      // (rest: 1 - how much was smoothed)
         for (int s = 0; s < strokes.Count; s++)
         {
             var k = strokes[s];
@@ -772,6 +776,13 @@ public static class GearEditor
                 string fk = $"clip|{k.Center}|{k.Radius}|{k.Part}|{k.Amount}|{k.Soft}|{(k.Skip == null ? "" : string.Join(",", k.Skip))}"; long fh = Hash(P, sk);
                 if (keep != null && keep.ClipFields.TryGetValue(fk, out var had) && had.hash == fh) fields[s] = had.field;
                 else { fields[s] = ShapeField.FixClip(k, P, N, part, tris, sk, edge); if (keep != null) { if (keep.ClipFields.Count > 400) keep.ClipFields.Clear(); keep.ClipFields[fk] = (fh, fields[s]); } }
+            }
+            else if (k.Kind == StrokeKind.SmoothShape && k.Fair)
+            {
+                string fk = $"{k.Center}|{k.Radius}|{k.Strength}|{k.Edge}|{k.Part}|{(k.Skip == null ? "" : string.Join(",", k.Skip))}"; long fh = Hash(P, skin());
+                if (keep != null && keep.FairFields.TryGetValue(fk + "|" + fh, out var had)) fields[s] = had.field;
+                else { fields[s] = Smoother.Smooth(k, P, part, tris, skin); if (keep != null) { if (keep.FairFields.Count > 400) keep.FairFields.Clear(); keep.FairFields[fk + "|" + fh] = (fh, fields[s]!); } }
+                for (int i = 0; i < P.Count; i++) if (k.Hits(part[i])) rest![i] *= 1 - k.Falloff(P[i]);
             }
             else if (k.Kind == StrokeKind.SmoothShape) fields[s] = ShapeField.Smooth(k, P, part, tris);
             else if (k.Kind == StrokeKind.Relax) fields[s] = ShapeField.Smooth(k, P, part, tris, relax: true);
@@ -807,6 +818,11 @@ public static class GearEditor
             else if (k.Kind is StrokeKind.Grab or StrokeKind.Push) fields[s] = ShapeField.ReachOnly(MathF.Max(k.Radius, edge));
             for (int i = 0; i < P.Count; i++)
                 if (k.Hits(part[i])) P[i] = SculptOne(P[i], N[i], k, fields[s], body);
+        }
+        if (was != null && keep != null)
+        {
+            var seen = new Dictionary<int, int>(); var who = new (int, int)[P.Count]; for (int i = 0; i < P.Count; i++) { int c = seen.GetValueOrDefault(part[i]); who[i] = (part[i], c); seen[part[i]] = c + 1; }
+            keep.Shade = Shade.Make(was, P, N, who, tris, rest!.Select((r, i) => noShade?.Invoke(part[i]) == true ? 0 : 1 - r).ToArray());
         }
         return fields;
     }
@@ -971,7 +987,7 @@ public static class GearEditor
         Vector3[] MovedPoints(int mi, int part) => PointsOf(mi, part, true, null);
         // 0.2.15, held hair: a level of detail's parts, sorted together (a bow can be another part than the tail it's on)
         var heldHair = hairOn ? HeldHair.On(rig) : null;
-        if (heldHair != null) heldHair.FrontOnly = s.Hair.HeldFrontOnly;
+        if (heldHair != null) { heldHair.FrontOnly = s.Hair.HeldFrontOnly; heldHair.Bangs = s.Hair.HeldBangs; }
         var heldLods = new Dictionary<int, Dictionary<int, HeldHair.Part>>();
         float heldTop = float.NaN;
         Dictionary<int, HeldHair.Part>? Held(int l)
@@ -1076,7 +1092,7 @@ public static class GearEditor
         if (fields == null && shapeStrokes.Count > 0)
         {
             cache.Fields = fields = BuildFields(m, shapeStrokes, shapeBody, StaysPut, (mi, part, nrm) => PointsOf(mi, part, false, nrm),
-                                                what => DonorFor(what)?.Surface, cache, ClipSkin);
+                                                what => DonorFor(what)?.Surface, cache, ClipSkin, pt => IsHairMat(m.LodMeshes(0).ElementAt(pt)));
             for (int si = 0; si < shapeStrokes.Count; si++)
                 if (shapeStrokes[si] is { Kind: StrokeKind.FitOnto, Against: Follow.Near } nk) fields[si] = NearField(nk);
         }
@@ -1106,6 +1122,8 @@ public static class GearEditor
             cache.ClipSkin = sk; cache.ClipSkinKey = key; cache.ClipSkinOf = (object?)shapeBody ?? original;
             return sk;
         }
+        // (hair is shaded as made: its facing is drawn on it, not the strands' own)
+        bool IsHairMat(int mi) => System.Text.RegularExpressions.Regex.IsMatch(MatOf(mi), @"mt_c\d{4}h\d{4}");
         ShapeField NearField(Stroke k)
         {
             // where the moved part was (with the whole piece's own move) and how far each of its points went
@@ -1389,6 +1407,7 @@ public static class GearEditor
                         var q = Vector3.Transform(Vector3.Transform(p, meshX), wholeX);
                         var nn = ne != null ? Dir(Dir(n, e), s.Whole) : Vector3.UnitY;
                         if (puff != 0) q += nn * puff;
+                        var shadeTurn = sculpt && cache.Shade != null && ne != null ? cache.Shade.Turn(slot - 1, v, l == 0, q, nn) : Quaternion.Identity;
                         if (sculpt) q = Sculpt(q, nn, slot - 1, shapeStrokes, shapeBody, fields);
                         var poseTurn = Matrix4x4.Identity;
                         if (pose)
@@ -1416,6 +1435,7 @@ public static class GearEditor
                                 var t2 = Vector3.TransformNormal(t1, Matrix4x4.CreateScale(s.Whole.Scale) * RotOnly(s.Whole));
                                 float tl = t2.Length(); r = tl > 1e-9f ? t2 / tl : d;
                             }
+                            if (!shadeTurn.IsIdentity) r = Vector3.Transform(r, shadeTurn);
                             if (pose && !poseTurn.IsIdentity)
                             {
                                 var rr = Vector3.TransformNormal(r, poseTurn);

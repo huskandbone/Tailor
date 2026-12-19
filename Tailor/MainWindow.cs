@@ -1963,6 +1963,16 @@ public sealed class MainWindow : Window
         if (Theme.Check("Only the front##hbfront", ref fo)) { s.Edit.Hair.HeldFrontOnly = fo; s.Changed(); s.UpdateBones(); }
         if (ImGui.IsItemHovered()) ImGui.SetTooltip("Only the hair hanging in front goes on the game's side hair bones. The back and the rest keep\n" +
                                                     "exactly the weights and physics the hair came with. For hair whose back already moves well.");
+        bool bg = s.Edit.Hair.HeldBangs > 0f;
+        if (Theme.Check("Bangs sway too##hbbangs", ref bg)) { s.Edit.Hair.HeldBangs = bg ? 1f : 0f; s.Changed(); s.UpdateBones(); }
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("For bangs that stay stiff on your head. Their ends sway like short hair's, on the front bone of one\n" +
+                                                    "of the game's short hairstyles, and the rest stays put. Bangs that already move keep their own movement.");
+        if (bg)
+        {
+            float bm = s.Edit.Hair.HeldBangs * 100f;
+            ImGui.SetNextItemWidth(200 * ImGuiHelpers.GlobalScale);
+            if (Theme.SliderFloat("How much##hbbangsmuch", ref bm, 30f, 200f, "%.0f%%")) { s.Edit.Hair.HeldBangs = Math.Clamp(MathF.Round(bm) / 100f, 0.3f, 2f); s.Changed(); }
+        }
         if (Theme.SoftButton(Ico.Eye, "See the groups##hbheld"))
         {
             _p.ViewWindow.Show();

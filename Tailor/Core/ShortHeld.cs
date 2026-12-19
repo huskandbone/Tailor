@@ -29,10 +29,10 @@ public sealed class ShortHeld
     readonly float[] _ends = new float[Sectors];                        // how far below the head bone the hair ends, round the head
     readonly bool _any;
 
-    ShortHeld(HairRig rig, IReadOnlyList<Vector3> hair)
+    ShortHeld(HairRig rig, IReadOnlyList<Vector3> hair, int skel = 0)
     {
-        _rig = rig;
-        (_f, _l, _r, _b) = (Bone(rig.HairSkel, "f"), Bone(rig.HairSkel, "l"), Bone(rig.HairSkel, "r"), Bone(rig.HairSkel, "b"));
+        _rig = rig; if (skel == 0) skel = rig.HairSkel;
+        (_f, _l, _r, _b) = (Bone(skel, "f"), Bone(skel, "l"), Bone(skel, "r"), Bone(skel, "b"));
         _kao = rig.KaoRest.Translation;
         _size = SizeOf(rig);
         _any = FindEnds(hair);
@@ -44,6 +44,15 @@ public sealed class ShortHeld
     /// <summary>The short hair on these bones (hair: its points on your head); null: they aren't a short hair skeleton's.</summary>
     public static ShortHeld? On(HairRig? rig, IReadOnlyList<Vector3> hair) =>
         rig is { ShortHeld: true, KaoKnown: true } && Sides.All(s => rig.Bones.ContainsKey(Bone(rig.HairSkel, s))) ? new ShortHeld(rig, hair) : null;
+
+    /// <summary>0.2.89: the bangs of long hair (HeldHair), on a short hairstyle's front bone beside the long hair's; hair: the bangs'
+    /// points on your head. Null: the rig has no such bone.</summary>
+    public static ShortHeld? Bangs(HairRig rig, IReadOnlyList<Vector3> hair) =>
+        Good.FirstOrDefault(n => rig.Bones.ContainsKey(Bone(n, "f"))) is var n and > 0 ? new ShortHeld(rig, hair, n) : null;
+    public static bool IsBangsBone(string bone) => Good.Any(n => bone == Bone(n, "f"));
+    public string Front => _f;
+    /// <summary>How far round from the front a point is (degrees).</summary>
+    public static float Off(HairRig rig, Vector3 p) => MathF.Abs(AngleOf(p - rig.KaoRest.Translation)) * 180f / MathF.PI;
 
     /// <summary>A skeleton short hair can be held on: a bone its physics moves in front, behind and on each side, about where they
     /// should be (some hairstyles have one off to a side, for hair combed over).</summary>
@@ -106,7 +115,19 @@ public sealed class ShortHeld
         float ang = AngleOf(q), deg = MathF.Abs(ang) * 180f / MathF.PI;
         float at = (ang / MathF.Tau + 1f) * Sectors - 0.5f;
         int i = (int)MathF.Floor(at);
-        float end = Lerp(_ends[i % Sectors], _ends[(i + 1) % Sectors], at - i), span = end + Start;
+        return Sway(q, deg, Lerp(_ends[i % Sectors], _ends[(i + 1) % Sectors], at - i));
+    }
+
+    /// <summary>0.2.89: the same for a strand that ends at this height (on your head).</summary>
+    public float SwayAt(Vector3 p, float low)
+    {
+        var q = (p - _kao) / _size;
+        return Sway(q, MathF.Abs(AngleOf(q)) * 180f / MathF.PI, (_kao.Y - low) / _size);
+    }
+
+    static float Sway(Vector3 q, float deg, float end)
+    {
+        float span = end + Start;
         if (span < 0.02f) return 0f;
         float t = Math.Clamp((Start - q.Y) / span, 0f, 1f);
         float tip = Round(deg, Lerp(0.45f, 0.60f, (end - 0.06f) / 0.06f), 0.60f, 0.78f);

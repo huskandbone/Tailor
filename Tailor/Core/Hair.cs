@@ -47,6 +47,9 @@ public sealed class HairSettings
     public float FrontFree = 1f;
     /// <summary>0.2.80, short hair on Held: how much its ends sway, against the short hairs it was measured on (1 = the same).</summary>
     public float ShortSway = 1f;
+    /// <summary>0.2.89, long hair on Held: bangs made to stay with the head sway at their ends, this much against short hair's
+    /// (0 = they stay as they were made).</summary>
+    public float HeldBangs;
     /// <summary>0.2.25: the clean-up rules on the hair's weights (HairCleanup).</summary>
     public HairClean Clean = new();
 

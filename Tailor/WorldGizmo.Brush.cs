@@ -1,11 +1,12 @@
 // Tailor - brushes on your character in the game (0.2.73). The piece as it shows now (the live preview) is skinned onto your
 // character, and the spot is where the mouse lands on its cloth (BrushSurface). The brush lies on the cloth as a smooth round
-// patch, and a click// cloth, and a click or drag makes the same stroke the body view would. Hold Alt and the mouse goes to the game (turn the camera
+// patch, and a click or drag makes the same stroke the body view would. Hold Alt and the mouse goes to the game (turn the camera
 // by dragging, zoom with the wheel), as do clicks that aren't on the piece.
 using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
+using System.Threading;
 using System.Threading.Tasks;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Utility;
@@ -26,12 +27,48 @@ public sealed unsafe partial class WorldGizmo
         public Vector2[] Screen = Array.Empty<Vector2>(); public float[] Depth = Array.Empty<float>();      // Select: the points on the screen, its own copy
         public List<BrushSurface.Spot> Way = new(); public Vector2? From; public Vector2 WayTo;      // a drag's stamps since the last look
     }
-    Look? _look; Task<Look>? _looking; float _wRpx = 20f;
+    Look? _look; float _wRpx = 20f;
+    /// <summary>0.2.89: the looks have a thread of their own. On the shared ones they waited behind the preview being worked out (a
+    /// refit fills them all), and the brush stood still or went away until that was done.</summary>
+    readonly Looker _looker = new();
+
+    sealed class Looker : IDisposable
+    {
+        readonly AutoResetEvent _go = new(false); Thread? _thread; volatile bool _stop;
+        Func<Look>? _job; Look? _done; Exception? _error; volatile bool _busy;
+        public bool Busy => _busy;
+
+        public void Start(Func<Look> job)
+        {
+            if (_thread == null) { _thread = new Thread(Run) { IsBackground = true, Name = "Tailor brush", Priority = ThreadPriority.AboveNormal }; _thread.Start(); }
+            _job = job; _busy = true; _go.Set();
+        }
+
+        /// <summary>The look that was asked for, once it's done (then null until the next).</summary>
+        public Look? Take(out Exception? error)
+        {
+            error = null; if (_busy) return null;
+            var r = _done; error = _error; _done = null; _error = null; return r;
+        }
+
+        void Run()
+        {
+            while (true)
+            {
+                _go.WaitOne(); if (_stop) return;
+                try { _done = _job!(); } catch (Exception e) { _error = e; }
+                _busy = false;
+            }
+        }
+
+        public void Dispose() { _stop = true; _go.Set(); }
+    }
 
     BrushSample? _bs;
     object? _bsItem, _bsLast;
     bool _bsBusy;
-    bool _bsHoveredPrev;
+    int _capFrame = -10;        // the last frame the brush had the mouse (Capture)
+    int _lookFails;
     // a drag on your character: where it started, and the world-to-piece turn at that spot
     Stroke? _wGrab, _wGrabMirror;
     Vector2 _wGrabFrom, _wLastStamp;
@@ -79,7 +116,17 @@ public sealed unsafe partial class WorldGizmo
         if (smp == null || !ReferenceEquals(smp.Item, item)) { BrushStatus = "On my character: reading the piece..."; return; }
         if (!Camera(out var viewM, out var proj)) { BrushStatus = "On my character: can't read the game camera."; return; }
         var sk = PlayerSkeleton();
-        if (sk == null) { BrushStatus = "On my character: your character isn't drawn right now."; return; }
+        // your character is drawn anew after each change: the brush stays where it was for that moment
+        if (sk == null)
+        {
+            BrushStatus = "On my character: your character isn't drawn right now.";
+            if (_wGrab == null && Shown(smp, ImGui.GetIO().MousePos) is { Patch: { } still })
+            {
+                var v0 = ImGui.GetMainViewport(); Capture(ImGui.GetIO().MousePos, _wRpx);
+                DrawPatch(ImGui.GetForegroundDrawList(), still, Vector3.Zero, viewM * proj, v0.Pos, v0.Size, view.BrushEdge, view.Using == BodyView.Tool.Select ? 0xFF80FFu : 0x40B0FFu);
+            }
+            return;
+        }
         Bones(sk);
         var charM = CharMatrix(sk);
         var chain = _p.Donors.Chain(item.Race, _p.Donors.CharRace);
@@ -107,17 +154,28 @@ public sealed unsafe partial class WorldGizmo
             return;
         }
         if (!ImGui.IsMouseDown(ImGuiMouseButton.Left)) _wStamping = false;
-        if (io.KeyAlt) { _bsHoveredPrev = false; return; }                                     // the camera's turn
-        if (ImGui.IsWindowHovered(ImGuiHoveredFlags.AnyWindow) && !_bsHoveredPrev) { BrushStatus = "On my character: a window is under the mouse."; return; }
+        if (io.KeyAlt) { _capFrame = -10; return; }                                     // the camera's turn
+        // the brush's own window under the mouse isn't in the way. It counts for a couple of frames after it was last there: told by
+        // the frame before alone, the brush blinked each time a look came back with nothing
+        if (ImGui.IsWindowHovered(ImGuiHoveredFlags.AnyWindow) && ImGui.GetFrameCount() - _capFrame > 2) { BrushStatus = "On my character: a window is under the mouse."; return; }
 
         bool selecting = view.Using == BodyView.Tool.Select, whole = selecting && view.SelectWhole; float r = view.BrushCm / 100f, slack = 6f * ImGuiHelpers.GlobalScale;
-        if (_looking is { IsCompleted: true } done) { _looking = null; if (done.IsCompletedSuccessfully) { _look = done.Result; if (ReferenceEquals(_look.Of, smp)) StampAlong(s, view, _look); } else if (done.Exception is { } ex) throw ex.GetBaseException(); }
-        if (_looking == null)
+        if (_looker.Take(out var lookError) is { } fresh)
+        {
+            _lookFails = 0; _look = fresh; if (ReferenceEquals(fresh.Of.Item, item)) StampAlong(s, view, fresh);
+        }
+        else if (lookError != null)
+        {
+            // one that went wrong isn't the end of it (the piece changed under it): only when it keeps happening
+            Plugin.Log.Warning(lookError, "Tailor: brush on your character - finding the spot");
+            if (++_lookFails >= 10) { _lookFails = 0; throw lookError; }
+        }
+        if (!_looker.Busy)
         {
             var bones = new Matrix4x4?[surf.Bones.Length]; for (int i = 0; i < bones.Length; i++) bones[i] = SkinMatrix(sk, surf.Bones[i], charM, chain, out var m) ? m : null;
             var locked = BodyView.LockedOf(s).ToHashSet(); Func<int, bool>? skip = locked.Count > 0 ? locked.Contains : null;       // 0.2.74: locked parts let clicks through
             var from = _wStamping ? _wLastStamp : (Vector2?)null; float patchR = whole ? MathF.Min(r, 0.012f) : r, step0 = MathF.Max(4f, _wRpx * 0.5f);
-            _looking = Task.Run(() =>
+            _looker.Start(() =>
             {
                 var k = new Look { Of = smp, Bones = bones, Mouse = mouse, R = r, From = from, At = DateTime.UtcNow };
                 surf.Pose(bones, viewProj, at, size); if (selecting) { k.Screen = (Vector2[])surf.Screen.Clone(); k.Depth = (float[])surf.Depth.Clone(); }
@@ -133,10 +191,10 @@ public sealed unsafe partial class WorldGizmo
                 return k;
             });
         }
-        var look = _look != null && ReferenceEquals(_look.Of, smp) && (_look.Mouse - mouse).Length() < 250f && (DateTime.UtcNow - _look.At).TotalSeconds < 0.5 ? _look : null;
+        var look = Shown(smp, mouse);
         // 0.2.74: what's selected, pink on your character (Select)
         var dl = ImGui.GetForegroundDrawList();
-        if (selecting && s.SelectedPoints.Count > 0 && _look is { } seen && ReferenceEquals(seen.Of, smp) && seen.Screen.Length == surf.P.Length)
+        if (selecting && s.SelectedPoints.Count > 0 && _look is { } seen && ReferenceEquals(seen.Of.Item, item) && seen.Screen.Length == surf.P.Length)
         {
             int nS = 0;
             foreach (var (a, b, c) in surf.Tris)
@@ -147,7 +205,7 @@ public sealed unsafe partial class WorldGizmo
                 dl.AddTriangleFilled(seen.Screen[a], seen.Screen[b], seen.Screen[c], 0x70FF80FFu); nS++;
             }
         }
-        if (look?.Hit is not { } h || look.Patch is not { } patch) { _bsHoveredPrev = false; return; }
+        if (look?.Hit is not { } h || look.Patch is not { } patch) return;
 
         // the brush's size on the screen at that depth
         Matrix4x4.Invert(viewM, out var camI);
@@ -169,7 +227,7 @@ public sealed unsafe partial class WorldGizmo
         if (selecting)
         {
             if (ImGui.IsMouseClicked(ImGuiMouseButton.Left) && !s.MergeBusy)
-                s.SelectAt(h.Part, surf.V[h.Point], view.SelectWhole ? 0f : view.BrushCm / 100f, io.KeyShift);
+                s.SelectAt(h.Part, look.Of.S.V[h.Point], view.SelectWhole ? 0f : view.BrushCm / 100f, io.KeyShift);
             return;
         }
         // 0.2.74: Shift-click locks / unlocks the part under the mouse
@@ -190,6 +248,11 @@ public sealed unsafe partial class WorldGizmo
         if (view.Using is BodyView.Tool.PushOut or BodyView.Tool.PullIn && (DateTime.Now - _wLastStampAt).TotalSeconds >= 0.2)
         { _wLastStampAt = DateTime.Now; view.Stamp(s, view.StrokeAt(h.Own, h.Part, _p.Main.SelectedPart)); }
     }
+
+    /// <summary>0.2.89: the look the brush is drawn by. One made on the piece as it was before the last change still serves until
+    /// the next is done (the same parts and points, a hair's breadth elsewhere): dropped, the brush went away after every change.</summary>
+    Look? Shown(BrushSample smp, Vector2 mouse) =>
+        _look is { } k && ReferenceEquals(k.Of.Item, smp.Item) && k.Of.S.P.Length == smp.S.P.Length && (k.Mouse - mouse).Length() < 250f && (DateTime.UtcNow - k.At).TotalSeconds < 1.5 ? k : null;
 
     /// <summary>The stamps of a drag since the last look - only for the drag it was made for, so no stretch is done twice.</summary>
     void StampAlong(Session s, BodyView view, Look k)
@@ -239,7 +302,7 @@ public sealed unsafe partial class WorldGizmo
         ImGui.SetNextWindowViewport(ImGui.GetMainViewport().ID);
         const ImGuiWindowFlags fl = ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoBackground | ImGuiWindowFlags.NoSavedSettings
             | ImGuiWindowFlags.NoFocusOnAppearing | ImGuiWindowFlags.NoNav | ImGuiWindowFlags.NoMove;
-        if (ImGui.Begin("##tailor_brush_on_me", fl)) _bsHoveredPrev = ImGui.IsWindowHovered();
+        ImGui.Begin("##tailor_brush_on_me", fl); _capFrame = ImGui.GetFrameCount();
         ImGui.End();
     }
 

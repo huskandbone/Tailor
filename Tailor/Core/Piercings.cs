@@ -143,7 +143,7 @@ public static class Piercings
     static string Refitted(string from, string to, string cacheDir)
     {
         static string Stamp(string f) { var i = new FileInfo(f); return $"{i.FullName.ToLowerInvariant()}|{i.Length}|{i.LastWriteTimeUtc.Ticks}"; }
-        string key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"8|{Stamp(from)}|{Stamp(to)}")))[..20].ToLowerInvariant();
+        string key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"9|{Stamp(from)}|{Stamp(to)}")))[..20].ToLowerInvariant();
         string file = Path.Combine(cacheDir, $"piercings_{key}.mdl");
         lock (_making)
         {

@@ -419,6 +419,16 @@ public sealed class RefitField
     /// <summary>0.2.6: how much farther than the other body's surface a texture match may land before it's taken as a slip.
     /// Real bodies of a family differ by a centimetre or two; a texture drawn a little differently puts points 3-7 cm off.</summary>
     public const float SlipAllowed = 0.012f;
+    /// <summary>0.2.89: and this much more for each bit the two bodies are apart there. Without it a third of a much bigger bust was
+    /// taken for slips and dropped onto the nearest skin: a ledge where those points met the rest. Good matches measured up to 1.3,
+    /// real slips from 2.3. Where they're farther apart than NoSkinThere (flat to X-Large), good ones
+    /// measured up to 2.2.</summary>
+    public static float SlipPerDist = 1.5f, SlipPerFar = 2.5f;
+    /// <summary>0.2.89: the most that's let through for a point that moves like a good one beside it: it may differ from that one by
+    /// this many times the way between them. (Same-sized busts of two bodies are 1 cm or 2 off along the skin and next to nothing apart.)</summary>
+    public static float SlipPerMost = 4f, SlipStretch = 2f, SlipAlong = 0.03f;
+    /// <summary>For the tests: every texture match looked at, how far apart the bodies are there and how far off it landed (null: not kept).</summary>
+    public static List<(Vector3 p, float d, float off)>? SlipLog;
     /// <summary>0.2.6: bodies of a family are within ~1.5 cm of each other; skin farther than this from the second body's skin
     /// sits where that body has none (under its underwear) and moves like the skin around it.</summary>
     public const float NoSkinThere = 0.025f;
@@ -435,21 +445,43 @@ public sealed class RefitField
         target.Build();
         Target = target;
         var hole = new HashSet<int>(holes);
-        foreach (int i in mapped)
+        var look = mapped.Where(i => !hole.Contains(i) && Used[i]).ToArray(); var seen = new (float d, Vector3 at, Vector3 n, float off)[look.Length];
+        Vector3 From(int i) => overIt.TryGetValue(i, out var top) ? top : Source.P[i];
+        System.Threading.Tasks.Parallel.For(0, look.Length, k =>
         {
-            if (hole.Contains(i) || !Used[i]) continue;
-            var p = overIt.TryGetValue(i, out var top) ? top : Source.P[i];
-            var (d, _, at, nn) = target.NearestDetail(p, 0.2f);
+            var p = From(look[k]); var (d, _, at, nn) = target.NearestDetail(p, 0.2f); seen[k] = (d, at, nn, (p + Move[look[k]] - at).Length());
+        });
+        if (SlipLog != null) for (int k = 0; k < look.Length; k++) SlipLog.Add((From(look[k]), seen[k].d, seen[k].off));
+        // a true partner lies on the second body's surface near its nearest spot; one farther along the surface than this landed on
+        // the wrong part of a texture drawn differently. A much bigger shape carries its skin along as well as out (a bust from S
+        // to X-Large: 3 cm along for 2 cm out), so the farther apart the two are, the more is let through
+        var good = new bool[Move.Length]; var maybe = new bool[Move.Length];
+        for (int k = 0; k < look.Length; k++)
+        {
+            var (d, _, _, off) = seen[k]; if (d >= 0.2f) continue;
+            good[look[k]] = off <= SlipAllowed + (d > NoSkinThere ? SlipPerFar : SlipPerDist) * d; maybe[look[k]] = off <= MathF.Max(SlipAlong, SlipAllowed + SlipPerMost * d);
+        }
+        // and past that, one that goes along with a good one beside it: a slip jumps, skin that grew doesn't
+        for (bool more = true; more;)
+        {
+            more = false;
+            foreach (var (a, b, c) in Source.Tris) { Along(a, b); Along(b, c); Along(c, a); }
+            void Along(int x, int y)
+            {
+                if (good[x] == good[y]) return; if (good[y]) (x, y) = (y, x);
+                if (maybe[y] && (Move[x] - Move[y]).Length() <= SlipStretch * (From(x) - From(y)).Length()) { good[y] = true; more = true; }
+            }
+        }
+        for (int k = 0; k < look.Length; k++)
+        {
+            int i = look[k]; if (good[i]) continue; var (d, at, nn, _) = seen[k];
             if (d > NoSkinThere)
             {
                 // the second body has no skin near here at all (its underwear covers this spot): move like the skin around it
                 if (Move[i].Length() > d + SlipAllowed || d >= 0.2f) { holes.Add(i); Move[i] = Vector3.Zero; Uncovered++; Mapped--; }
                 continue;
             }
-            // a true partner lies on the second body's surface near its nearest spot; one farther along the surface than
-            // this landed on the wrong part of a texture drawn differently
-            if ((p + Move[i] - at).Length() <= SlipAllowed) continue;
-            Move[i] = at - p; ToNormal[i] = nn;
+            Move[i] = at - From(i); ToNormal[i] = nn;
             Slipped++; Mapped--;
         }
     }

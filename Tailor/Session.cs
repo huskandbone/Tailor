@@ -906,9 +906,10 @@ public sealed class Session : IDisposable
         var came = settings.Held && Model != null ? HeldHair.OwnSkels(Model) : new List<int>();
         var model = Model;
         bool frontOnly = settings.Held && Edit.Hair.HeldFrontOnly;
+        bool bangs = settings.Held && Edit.Hair.HeldBangs > 0f;
         // 0.2.80: hair put in a held group by hand is held the long way, whatever its length
         bool byHand = settings.Held && Edit.Strokes.Any(k => k.Kind == StrokeKind.Group && k.Group is HairGroup.Front or HairGroup.Back);
-        string want = $"{settings.Key}|{set}|{rig.Race}|game|{string.Join(",", came)}{(settings.Held ? $"|s{settings.ShortSkel}{(byHand ? "h" : "")}" : "")}{(frontOnly ? "|fo" : "")}{(settings.Held && model != null && HeldHair.MadeForBack(model) ? "b" : "")}" + ChestKey(settings.Chest ? ChestShapes() : null);
+        string want = $"{settings.Key}|{set}|{rig.Race}|game|{string.Join(",", came)}{(settings.Held ? $"|s{settings.ShortSkel}{(byHand ? "h" : "")}" : "")}{(frontOnly ? "|fo" : "")}{(bangs ? "|b" : "")}{(settings.Held && model != null && HeldHair.MadeForBack(model) ? "b" : "")}" + ChestKey(settings.Chest ? ChestShapes() : null);
         if (want == _boneWant && (BoneFiles != null || BoneBusy)) return;
         _boneWant = want;
         string skPath = Est.SkeletonPath(rig.Race, gs), phPath = Est.PhysicsPath(rig.Race, gs);
@@ -952,6 +953,18 @@ public sealed class Session : IDisposable
                         }
                         catch (Exception e) { Plugin.Log.Warning(e, $"Tailor: hair skeleton h{x.n:D4} left out"); }
                     }
+                    // 0.2.89: and a short hairstyle's, for bangs that stay with the head
+                    if (bangs && !HeldHair.Bones(from, kao).Any(b => b.Moves && ShortHeld.IsBangsBone(b.Name)))
+                        foreach (int n in ReadShortSkels(rig).Where(n => ShortHeld.Good.Contains(n) && from.All(x => x.Skel != n)))
+                            try
+                            {
+                                string sp = Est.SkeletonPath(rig.Race, n), pp = Est.PhysicsPath(rig.Race, n); var sf = shortFiles.GetValueOrDefault(n, ("", ""));
+                                if (Src(sf.Item1, sp) is not { } bsk || Src(sf.Item2, pp) is not { } bph) continue;
+                                var more = new HeldHair.Source { Skel = n, Sklb = bsk, Phyb = bph, ForBangs = true };
+                                HeldHair.Files(rig.Race, set, from.Append(more).ToList(), from.Append(more).SelectMany(y => HeldHair.Bones(new[] { y }, kao)).Select(b => b.Name).ToHashSet(), null);
+                                from.Add(more); break;
+                            }
+                            catch (Exception e) { Plugin.Log.Warning(e, $"Tailor: hair skeleton h{n:D4} can't take the bangs"); }
                     bones = HeldHair.Bones(from, kao);
                     var area = AreaFrom(bones, rig);
                     // 0.2.22: Keep off my body goes on the game's bones Tailor hangs the hair on, not the maker's own (their back hair
