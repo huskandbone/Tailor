@@ -12,11 +12,10 @@ public sealed class Configuration : IPluginConfiguration
     // the body YAS weights are taken from: a Penumbra mod folder and the
     // models in it (relative paths)
     public string BodyModDir = "";
+    public string PhysicsModDir = "", PhysicsModName = "";   // 0.2.70: the physics mod last seen (Physics tab keeps its options)
     public List<string> BodyFiles = new();
     // or: whatever body the character has on (Penumbra resolves the smallclothes models)
     public bool BodyWorn = false;
-    // other body packs whose shapes Refit offers besides the worn one (Penumbra mod folder names) - 0.2.0
-    public List<string> OtherBodies = new();
 
     public bool LivePreview = true;
     public int KeepBackups = 20;

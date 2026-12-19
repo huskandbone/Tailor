@@ -84,7 +84,7 @@ public static class HairMashup
     }
 
     /// <summary>The head, roughly: 12 cm under the hair's top, at the middle of the crown's depth.</summary>
-    static Vector3 HeadOf(IEnumerable<Vector3> all, float top)
+    public static Vector3 HeadOf(IEnumerable<Vector3> all, float top)
     {
         var crown = all.Where(p => p.Y > top - 0.04f).Select(p => p.Z).ToList();
         return new Vector3(0, top - 0.12f, crown.Count > 0 ? crown.Average() : 0f);

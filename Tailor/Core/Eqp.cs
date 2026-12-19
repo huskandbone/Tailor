@@ -359,6 +359,62 @@ public sealed class ModOptions
         return new Container(file, $"{group}: {option}", o);
     }
 
+    /// <summary>0.2.74: the "Show parts" switches - a multi group, one option per part (all on by default), each turning its
+    /// part's attribute on; the default option turns them off, so an unticked part is hidden. The group's other ticks (another
+    /// piece of the same mod, 0.2.75) stay.
+    /// Returns the files changed.</summary>
+    public HashSet<string> SetPartSwitches(string group, IReadOnlyList<(string attr, string label)> parts, IEnumerable<string> oldAttrs)
+    {
+        var changed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var drop = new HashSet<string>(oldAttrs.Concat(parts.Select(p => p.attr)), StringComparer.Ordinal);
+        bool IsOurs(JsonNode? n) => n is JsonObject o && string.Equals(o["Type"]?.GetValue<string>(), "Atr", StringComparison.OrdinalIgnoreCase)
+                                    && o["Manipulation"] is JsonObject m && m["Attribute"] is JsonValue v && v.TryGetValue<string>(out var a) && drop.Contains(a);
+        JsonObject Atr(string attr, bool on) => new() { ["Type"] = "Atr", ["Manipulation"] = new JsonObject { ["Attribute"] = attr, ["Entry"] = on } };
+        // the default: every switched part off (the group's options turn them on)
+        var def = Default()!;
+        if (def.Node["Manipulations"] is not JsonArray dm) def.Node["Manipulations"] = dm = new JsonArray();
+        for (int i = dm.Count - 1; i >= 0; i--) if (IsOurs(dm[i])) dm.RemoveAt(i);
+        foreach (var (attr, _) in parts) dm.Add(Atr(attr, false));
+        changed.Add(def.File);
+        JsonObject Opt(string attr, string label) => OneFile
+            ? new JsonObject { ["Id"] = Guid.NewGuid().ToString(), ["Name"] = label, ["Priority"] = 0, ["Files"] = new JsonObject(), ["Manipulations"] = new JsonArray { Atr(attr, true) } }
+            : new JsonObject { ["Name"] = label, ["Description"] = "", ["Priority"] = 0, ["Files"] = new JsonObject(), ["FileSwaps"] = new JsonObject(), ["Manipulations"] = new JsonArray { Atr(attr, true) } };
+        // 0.2.75: another piece's ticks in the same group stay (they were dropped, with the default still hiding their parts)
+        var mine = OneFile ? ((JsonObject)Files[MetaFile])["Groups"] as JsonArray : null;
+        var groupNow = OneFile ? mine?.OfType<JsonObject>().FirstOrDefault(g => NameOf(g) == group)
+                               : Files.Where(kv => kv.Key.StartsWith("group_", StringComparison.OrdinalIgnoreCase)).Select(kv => kv.Value as JsonObject).FirstOrDefault(g => g != null && NameOf(g) == group);
+        var keep = (groupNow?["Options"] as JsonArray)?.OfType<JsonObject>().Where(o => o["Manipulations"] is JsonArray ms && ms.Count > 0 && !ms.Any(IsOurs))
+                       .Select(o => o.DeepClone()).ToList() ?? new List<JsonNode>();
+        var opts = new JsonArray(keep.Concat(parts.Select(p => (JsonNode)Opt(p.attr, p.label))).ToArray());
+        int count = opts.Count;
+        long all = count >= 32 ? uint.MaxValue : (1L << count) - 1;
+        const string desc = "Made by Tailor: untick a part to hide it.";
+        if (OneFile)
+        {
+            var root = (JsonObject)Files[MetaFile];
+            if (root["Groups"] is not JsonArray groups) root["Groups"] = groups = new JsonArray();
+            for (int i = groups.Count - 1; i >= 0; i--) if (groups[i] is JsonObject go && NameOf(go) == group) groups.RemoveAt(i);
+            if (count > 0)
+                groups.Add(new JsonObject { ["Type"] = "Multi", ["Id"] = Guid.NewGuid().ToString(), ["Name"] = group, ["Description"] = desc, ["DefaultSettings"] = all, ["Options"] = opts });
+            changed.Add(MetaFile);
+            return changed;
+        }
+        string? file = Files.FirstOrDefault(kv => kv.Key.StartsWith("group_", StringComparison.OrdinalIgnoreCase) && kv.Value is JsonObject go && NameOf(go) == group).Key;
+        if (count == 0)
+        {
+            if (file != null) { Files[file] = new JsonObject { ["Version"] = 0, ["Name"] = group, ["Description"] = desc, ["Priority"] = 0, ["Type"] = "Multi", ["DefaultSettings"] = 0, ["Options"] = new JsonArray() }; changed.Add(file); }
+            return changed;
+        }
+        if (file == null)
+        {
+            int idx = Files.Keys.Count(f => f.StartsWith("group_", StringComparison.OrdinalIgnoreCase)) + 1;
+            file = $"group_{idx:D3}_show parts (tailor).json";
+        }
+        Files[file] = new JsonObject { ["Version"] = 0, ["Name"] = group, ["Description"] = desc, ["Priority"] = 0, ["Type"] = "Multi", ["DefaultSettings"] = all, ["Options"] = opts };
+        changed.Add(file);
+        return changed;
+    }
+
     public byte[] Bytes(string file)
     {
         // meta.json carries the mod's name and description: keep them readable (♥, é ...) the way Penumbra writes them

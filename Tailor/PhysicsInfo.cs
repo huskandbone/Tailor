@@ -24,8 +24,14 @@ public sealed class PhysicsInfo
     public bool ModEnabled;
     // the physics mod's option groups that look like physics (name has "phys"), in mod order
     public List<(string Name, string[] Options, int Type)> Groups = new();
+    public string OptionsOf = "", OptionsDir = "";   // 0.2.70: the options shown are another mod's (the last physics mod)
     public Dictionary<string, List<string>> Chosen = new();
     public DateTime When = DateTime.MinValue;
+    // 0.2.71: the file Tailor's changes go on (the physics mod's own, even while Tailor's own physics mod or preview is on)
+    public bool Tailored;                        // the physics in use is Tailor's (its mod, or the preview)
+    public byte[]? Base;
+    public string BaseFrom = "";
+    public Dictionary<PhysArea, PhysAreaInfo> BaseAreas = new();
 }
 
 public sealed class PhysicsLoader
@@ -33,10 +39,150 @@ public sealed class PhysicsLoader
     readonly Plugin _p;
     public PhysicsInfo Info = new();
     public bool Loading;
+    // 0.2.70: the physics mod last seen, so its options stay on the tab when every one of them is unticked (then the game's own
+    // physics is used and nothing points back at the mod)
+    string _lastModDir => _p.Config.PhysicsModDir;
+    string _lastModName => _p.Config.PhysicsModName;
+    bool _searched;
     DateTime _again = DateTime.MaxValue;
     public string Error = "";
 
     public PhysicsLoader(Plugin p) { _p = p; }
+
+    // ------------------------------------------------------------------ 0.2.71: changing it
+    public const string OwnMod = "Tailor body physics", SettingsFile = "tailor_physics.json", PreviewTag = "Tailor physics";
+    const int PreviewPriority = 99998;
+    public Dictionary<PhysArea, AreaTune> Tune = new();
+    public bool TuneChanged;                     // changed since the last save
+    public bool Previewing, Saving;
+    public string TuneNote = "";
+    bool _tuneRead;
+    DateTime _previewAt = DateTime.MaxValue;
+    int _previewN;
+    public string OwnFolder => Path.Combine(_p.Penumbra.ModDirectory(), OwnMod);
+
+    public AreaTune TuneOf(PhysArea a) { if (!Tune.TryGetValue(a, out var t)) Tune[a] = t = new AreaTune(); return t; }
+
+    /// <summary>A slider moved: shown on your character a moment later (not on every frame of a drag).</summary>
+    public void TuneMoved() { TuneChanged = true; _previewAt = DateTime.UtcNow.AddSeconds(0.35); }
+
+    void ReadTune()
+    {
+        if (_tuneRead) return;
+        _tuneRead = true;
+        try { var f = Path.Combine(OwnFolder, SettingsFile); if (File.Exists(f)) Tune = BodyPhysics.Load(File.ReadAllText(f)); } catch { }
+    }
+
+    void PreviewNow()
+    {
+        var i = Info;
+        if (i.Base == null || i.GamePath.Length == 0) return;
+        var b = i.Base; var tune = Tune.ToDictionary(kv => kv.Key, kv => kv.Value.Clone()); string gp = i.GamePath;
+        string file = Path.Combine(_p.ConfigDir, $"physics_preview_{++_previewN % 2}.phyb");
+        Task.Run(() =>
+        {
+            string err = "";
+            try { File.WriteAllBytes(file, BodyPhysics.Apply(b, tune).file); }
+            catch (Exception e) { err = e.Message; }
+            _p.Framework.RunOnFrameworkThread(() =>
+            {
+                if (err.Length > 0) { TuneNote = "Couldn't show it: " + err; return; }
+                if (!_p.Penumbra.PreviewAs(PreviewTag, PreviewPriority, new Dictionary<string, string> { [gp] = file }, out var e2)) { TuneNote = "Couldn't show it: " + e2; return; }
+                Previewing = true; TuneNote = "";
+                _p.Penumbra.RedrawPlayer();
+            });
+        });
+    }
+
+    /// <summary>When Tailor closes: the preview goes (Penumbra keeps temporary mods otherwise).</summary>
+    public void Close() { if (Previewing) { _p.Penumbra.StopPreviewAs(PreviewTag, PreviewPriority); _p.Penumbra.RedrawPlayer(); } }
+
+    public void StopPreview()
+    {
+        if (!Previewing) return;
+        _p.Penumbra.StopPreviewAs(PreviewTag, PreviewPriority);
+        Previewing = false;
+        _p.Penumbra.RedrawPlayer();
+        Soon();
+    }
+
+    /// <summary>Back to what was saved (or the physics mod's own, if nothing was).</summary>
+    public void Undo()
+    {
+        _tuneRead = false; Tune = new(); ReadTune();
+        TuneChanged = false; StopPreview(); TuneNote = "Back to what was saved.";
+    }
+
+    /// <summary>Writes Tailor's own physics mod (made the first time) with the changes, turns it on above the physics mod.</summary>
+    public void Save()
+    {
+        var i = Info;
+        if (i.Base == null || i.GamePath.Length == 0 || Saving) return;
+        if (i.Collection == null) { TuneNote = "Penumbra didn't say which collection you're using."; return; }
+        Saving = true;
+        var b = i.Base; var tune = Tune.ToDictionary(kv => kv.Key, kv => kv.Value.Clone()); string gp = i.GamePath, folder = OwnFolder;
+        bool isNew = !Directory.Exists(folder);
+        string from = i.BaseFrom;
+        Task.Run(() =>
+        {
+            string err = ""; int chains = 0;
+            try
+            {
+                var (file, n) = BodyPhysics.Apply(b, tune); chains = n;
+                Directory.CreateDirectory(folder);
+                var full = Path.Combine(folder, gp.Replace('/', Path.DirectorySeparatorChar));
+                Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+                File.WriteAllBytes(full, file);
+                File.WriteAllText(Path.Combine(folder, SettingsFile), BodyPhysics.Save(tune));
+                var meta = new System.Text.Json.Nodes.JsonObject
+                {
+                    ["FileVersion"] = 3, ["Name"] = OwnMod, ["Author"] = "Tailor",
+                    ["Description"] = $"Body physics changed in Tailor, on top of {from}. Turn this mod off to go back to it.",
+                    ["Version"] = "1.0", ["Website"] = "", ["ModTags"] = new System.Text.Json.Nodes.JsonArray(),
+                };
+                File.WriteAllText(Path.Combine(folder, "meta.json"), meta.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+                var files = new System.Text.Json.Nodes.JsonObject();
+                foreach (var f in Directory.EnumerateFiles(Path.Combine(folder, "chara"), "*.phyb", SearchOption.AllDirectories))
+                    files[Path.GetRelativePath(folder, f).Replace(Path.DirectorySeparatorChar, '/')] = Path.GetRelativePath(folder, f);
+                var def = new System.Text.Json.Nodes.JsonObject
+                {
+                    ["Name"] = "", ["Priority"] = 0, ["Files"] = files, ["FileSwaps"] = new System.Text.Json.Nodes.JsonObject(),
+                    ["Manipulations"] = new System.Text.Json.Nodes.JsonArray(),
+                };
+                File.WriteAllText(Path.Combine(folder, "default_mod.json"), def.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+            }
+            catch (Exception e) { err = e.Message; }
+            _p.Framework.RunOnFrameworkThread(() =>
+            {
+                Saving = false;
+                if (err.Length > 0) { TuneNote = "Not saved: " + err; return; }
+                if (isNew) { if (!_p.Penumbra.AddMod(OwnMod, out var ae)) { TuneNote = $"Made the folder \"{OwnMod}\", but Penumbra didn't take it ({ae}). Use Penumbra's Reload mods."; return; } }
+                else _p.Penumbra.ReloadMod(OwnMod);
+                var col = i.Collection!.Value;
+                _p.Penumbra.SetModEnabled(col, OwnMod, true, out _);
+                string physMod = _p.Config.PhysicsModDir;
+                int prio = physMod.Length > 0 ? _p.Penumbra.ModPriority(col, physMod) + 1 : 1;
+                _p.Penumbra.SetModPriority(col, OwnMod, Math.Max(prio, _p.Penumbra.ModPriority(col, OwnMod)));
+                TuneChanged = false;
+                _p.Penumbra.StopPreviewAs(PreviewTag, PreviewPriority); Previewing = false;
+                _p.Penumbra.RedrawPlayer();
+                TuneNote = $"Saved: \"{OwnMod}\" is on above {_lastModName} ({chains} chains changed). Turn it off in Penumbra to go back.";
+                Soon();
+            });
+        });
+    }
+
+    /// <summary>Turns Tailor's own physics mod off (the physics mod's own physics again); the changes stay on the sliders.</summary>
+    public void TakeOff()
+    {
+        var i = Info;
+        if (i.Collection == null) return;
+        StopPreview();
+        _p.Penumbra.SetModEnabled(i.Collection.Value, OwnMod, false, out _);
+        _p.Penumbra.RedrawPlayer();
+        TuneNote = $"\"{OwnMod}\" is off: your physics mod's own physics again.";
+        Soon();
+    }
 
     /// <summary>Look again in a moment (after an option change: Penumbra needs a frame or two).</summary>
     public void Soon(double seconds = 0.6) => _again = DateTime.UtcNow.AddSeconds(seconds);
@@ -50,6 +196,7 @@ public sealed class PhysicsLoader
     public void Update()
     {
         var now = DateTime.UtcNow;
+        if (now >= _previewAt && !Loading && Info.Base != null) { _previewAt = DateTime.MaxValue; PreviewNow(); }
         if (now >= _again && !Loading) { _again = DateTime.MaxValue; Load(); return; }
         if (Loading || (now - _watched).TotalSeconds > 1 || (now - _polled).TotalSeconds < 4) return;
         _polled = now;
@@ -102,19 +249,81 @@ public sealed class PhysicsLoader
             try { info.File = Path.GetFullPath(file); } catch { info.File = file; }
             info.ModDir = _p.Penumbra.ModDirOf(info.File);
             info.ModName = info.ModDir.Length > 0 ? _p.Penumbra.ModNameOf(info.File) : Path.GetFileName(info.File);
+            string cfg = Path.GetFullPath(_p.ConfigDir).TrimEnd('\\', '/') + Path.DirectorySeparatorChar;
+            if (info.File.StartsWith(cfg, StringComparison.OrdinalIgnoreCase) || string.Equals(info.ModDir, OwnMod, StringComparison.OrdinalIgnoreCase))
+            {
+                info.Tailored = true;
+                info.ModName = info.ModDir.Length > 0 ? OwnMod : "Tailor's preview";
+                info.ModDir = "";
+            }
         }
+        ReadTune();
         var coll = _p.Penumbra.PlayerCollection();
         if (coll != null) { info.Collection = coll.Value.id; info.CollectionName = coll.Value.name; }
-        if (info.ModDir.Length > 0)
+        string optsDir = info.ModDir;
+        if (optsDir.Length > 0 && _p.Penumbra.ModGroups(optsDir).Any(g => g.Key.Contains("phys", StringComparison.OrdinalIgnoreCase)))
         {
+            if (_p.Config.PhysicsModDir != optsDir) { _p.Config.PhysicsModDir = optsDir; _p.Config.PhysicsModName = info.ModName; _p.SaveConfig(); }
+        }
+        else if (info.Vanilla && _lastModDir.Length == 0 && !_searched && info.Collection != null)
+        {
+            // never seen one: look for a mod that has a file for this physics path and options named "physics" (off the frame)
+            _searched = true;
+            string root = _p.Penumbra.ModDirectory(), want = info.GamePath;
+            Task.Run(() =>
+            {
+                var found = new List<string>();
+                try
+                {
+                    foreach (var dir in Directory.EnumerateDirectories(root))
+                        foreach (var j in Directory.EnumerateFiles(dir, "*.json"))
+                        {
+                            if (new FileInfo(j).Length > 4_000_000) continue;
+                            if (File.ReadAllText(j).Contains(want, StringComparison.OrdinalIgnoreCase)) { found.Add(Path.GetFileName(dir)); break; }
+                        }
+                }
+                catch { }
+                _p.Framework.RunOnFrameworkThread(() =>
+                {
+                    foreach (var d in found)
+                    {
+                        if (!_p.Penumbra.ModGroups(d).Any(g => g.Key.Contains("phys", StringComparison.OrdinalIgnoreCase))) continue;
+                        _p.Penumbra.ModChoices(info.Collection!.Value, d, out bool on);
+                        if (!on && _p.Config.PhysicsModDir.Length > 0) continue;
+                        _p.Config.PhysicsModDir = d; _p.Config.PhysicsModName = _p.Penumbra.ModList().GetValueOrDefault(d, d); _p.SaveConfig();
+                        if (on) break;
+                    }
+                    if (_p.Config.PhysicsModDir.Length > 0) Soon(0);
+                });
+            });
+        }
+        else if ((info.Vanilla || info.Tailored) && _lastModDir.Length > 0)
+        {
+            optsDir = _lastModDir;
+            if (!info.Tailored) info.Note = $"None of {_lastModName}'s physics options is on, so the game's own physics is used. Tick one below to turn it back on.";
+        }
+        if (optsDir.Length > 0)
+        {
+            var keepDir = info.ModDir; info.ModDir = optsDir;
             foreach (var (name, (opts, type)) in _p.Penumbra.ModGroups(info.ModDir))
                 if (name.Contains("phys", StringComparison.OrdinalIgnoreCase) && opts.Length > 0)
                     info.Groups.Add((name, opts, type));
             if (info.Collection != null)
                 info.Chosen = _p.Penumbra.ModChoices(info.Collection.Value, info.ModDir, out info.ModEnabled) ?? new();
+            if (keepDir.Length == 0) { info.OptionsOf = _lastModName; info.ModDir = keepDir; info.OptionsDir = optsDir; }
         }
         Loading = true;
         var path = info.File;
+        // 0.2.71: the base for changes - with Tailor's own physics on, the physics mod's own file for the ticked options
+        string baseFile = info.Tailored ? "" : path;
+        byte[]? baseVanilla = vanilla;
+        if (info.Tailored)
+        {
+            if (_lastModDir.Length > 0) baseFile = BodyPhysics.ModFileFor(Path.Combine(_p.Penumbra.ModDirectory(), _lastModDir), info.GamePath, info.Chosen);
+            if (baseFile.Length == 0) try { baseVanilla = Plugin.Data.GetFile(info.GamePath)?.Data; } catch { }
+            info.BaseFrom = baseFile.Length > 0 ? _lastModName : "the game's own physics";
+        }
+        else info.BaseFrom = info.ModName;
         Task.Run(() =>
         {
             string note;
@@ -125,6 +334,9 @@ public sealed class PhysicsLoader
                 note = "";
             }
             catch (Exception e) { note = "Couldn't read the physics file: " + e.Message; }
+            byte[]? bs = null; Dictionary<PhysArea, PhysAreaInfo>? ba = null;
+            try { bs = baseFile.Length > 0 ? System.IO.File.ReadAllBytes(baseFile) : baseVanilla; if (bs != null) ba = PhysicsReport.Areas(PhybFile.Read(bs)); }
+            catch { bs = null; }
             _p.Framework.RunOnFrameworkThread(() =>
             {
                 Loading = false;
@@ -135,6 +347,7 @@ public sealed class PhysicsLoader
                     info.Areas = PhysicsReport.Areas(ph);
                     info.Simulated = PhysicsReport.Simulated(ph);
                 }
+                info.Base = bs; if (ba != null) info.BaseAreas = ba;
                 Info = info;
             });
         });
@@ -144,8 +357,9 @@ public sealed class PhysicsLoader
     public void Choose(string group, List<string> options)
     {
         var i = Info;
-        if (i.Collection == null || i.ModDir.Length == 0) { Error = "Penumbra didn't say which collection you're using."; return; }
-        if (!_p.Penumbra.SetModChoices(i.Collection.Value, i.ModDir, group, options, out var err)) { Error = "Couldn't change it: " + err; return; }
+        string dir = i.ModDir.Length > 0 ? i.ModDir : i.OptionsDir;
+        if (i.Collection == null || dir.Length == 0) { Error = "Penumbra didn't say which collection you're using."; return; }
+        if (!_p.Penumbra.SetModChoices(i.Collection.Value, dir, group, options, out var err)) { Error = "Couldn't change it: " + err; return; }
         Error = "";
         i.Chosen[group] = options;
         _p.Penumbra.RedrawPlayer();

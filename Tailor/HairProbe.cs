@@ -16,7 +16,8 @@ namespace Tailor;
 
 public sealed unsafe class HairProbe
 {
-    sealed class Track { public Vector3 Last, Min = new(float.MaxValue), Max = new(float.MinValue); public float Path; public bool Any; }
+    sealed class Track { public Vector3 Last, Min = new(float.MaxValue), Max = new(float.MinValue); public float Path; public bool Any;
+        public Quaternion First, LastQ; public float Turn, TurnPath; }
 
     DateTime _until = DateTime.MinValue;
     readonly Dictionary<string, Track> _t = new(StringComparer.Ordinal);
@@ -57,24 +58,34 @@ public sealed unsafe class HairProbe
             ref var ps = ref sk->PartialSkeletons[p];
             if (ps.SkeletonResourceHandle == null || ps.HavokPoses.IsEmpty) continue;
             var file = System.Text.Encoding.UTF8.GetString(ps.SkeletonResourceHandle->FileName.AsSpan()).Replace('\\', '/');
-            if (!file.Contains("/skeleton/hair/", StringComparison.OrdinalIgnoreCase)) continue;
-            _file = file;
             var hp = ps.GetHavokPose(0);
             if (hp == null || hp->Skeleton == null || hp->ModelPose.Data == null) continue;
             var hs = hp->Skeleton;
             int n = Math.Min(hs->Bones.Length, hp->ModelPose.Length);
+            // 0.2.81: the hair's is found by its bones (its file name isn't always there), and its file is told as it is
+            if (p == 0 || n == 0 || !Enumerable.Range(0, n).Any(i => IsHair(Name(hs, i)))) continue;
+            _file = file.TrimEnd('\0');
             for (int i = 0; i < n; i++)
             {
-                var name = hs->Bones.Data[i].Name.String;
-                if (string.IsNullOrEmpty(name) || !(name.StartsWith("j_ex_") || name.StartsWith("j_kami"))) continue;
-                var at = Vector3.Transform(Qs(hp->ModelPose.Data[i]).Translation, inv);
+                var name = Name(hs, i);
+                if (!IsHair(name)) continue;
+                var m = Qs(hp->ModelPose.Data[i]) * inv;
+                var at = m.Translation;
+                // short hair's bones turn on the spot: how far they turn counts too
+                if (!Matrix4x4.Decompose(m, out _, out var q, out _)) q = Quaternion.Identity;
                 if (!_t.TryGetValue(name, out var t)) _t[name] = t = new Track();
                 if (t.Any) t.Path += Vector3.Distance(t.Last, at);
+                if (t.Any) { t.TurnPath += Degrees(t.LastQ, q); t.Turn = MathF.Max(t.Turn, Degrees(t.First, q)); } else t.First = q;
+                t.LastQ = q;
                 t.Last = at; t.Any = true;
                 t.Min = Vector3.Min(t.Min, at); t.Max = Vector3.Max(t.Max, at);
             }
         }
     }
+
+    static string Name(FFXIVClientStructs.Havok.Animation.Rig.hkaSkeleton* hs, int i) => hs->Bones.Data[i].Name.String ?? "";
+    static bool IsHair(string name) => name.StartsWith("j_ex_h", StringComparison.Ordinal) || name.StartsWith("j_kami", StringComparison.Ordinal);
+    static float Degrees(Quaternion a, Quaternion b) => 2f * MathF.Acos(MathF.Min(1f, MathF.Abs(Quaternion.Dot(a, b)))) * 180f / MathF.PI;
 
     static Matrix4x4? Find(RenderSkeleton* sk, int p, string bone)
     {
@@ -95,7 +106,7 @@ public sealed unsafe class HairProbe
     {
         Plugin.Log.Information($"Tailor probe: {_frames} frames, hair skeleton {_file}");
         foreach (var (name, t) in _t.OrderBy(x => x.Key, StringComparer.Ordinal))
-            Plugin.Log.Information($"Tailor probe: {name,-32} moved {t.Path * 100f,7:0.0} cm in all, across {(t.Max - t.Min).Length() * 100f,6:0.0} cm (seen from the head)");
+            Plugin.Log.Information($"Tailor probe: {name,-32} moved {t.Path * 100f,7:0.0} cm in all, across {(t.Max - t.Min).Length() * 100f,6:0.0} cm; turned up to {t.Turn,5:0.0} deg, {t.TurnPath,6:0} deg in all (seen from the head)");
         Plugin.Log.Information("Tailor probe: done");
     }
 }

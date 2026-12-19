@@ -14,12 +14,14 @@ Pick a piece you're wearing (from any Penumbra mod), change it, and see it chang
 **Clothes**
 - **Jiggle:** copies the YAS jiggle from your body onto a top, bottoms, gloves or shoes, with a slider per area (butt, chest, belly, thighs...) and per part (a belt at 0%, say).
 - **Fit:** *As made*, *Tight* (leggings, bodysuits - the skin can't poke through) or *Soft* (skirts, dresses - they hang instead of hugging every curve).
-- **Refit:** a top or bottoms made for one body shape, moved onto another (another size, or another body of the same family).
-- **Brushes:** fix clipping, push cloth out or pull it in, smooth weights, soften a hard edge in the breasts' bounce.
+- **Refit:** a top or bottoms made for one body shape, moved onto another (another size, or another body of the same family). Pick the body by name; another body is saved as a new mod.
+- **Brushes:** fix clipping (a spot or the whole piece), push cloth out or pull it in, smooth weights, soften a hard edge in the breasts' bounce. They work on your character in the game too.
+- **Piercings:** with the Neolithe body installed, put its piercings on any women's top or legs.
 
 **Any piece**
 - **Move, turn, size, puff out** the whole piece or one part of it - with numbers, or by dragging it on your character.
 - **What it moves with:** piercings and earrings that follow your lips, brows, nose or ears.
+- **On/off switches:** give any part its own tick in Penumbra.
 
 **Accessories**
 - **Add pieces from another mod:** piercings or earrings from mods that can't be on at the same time, put into one piece, look and all.
@@ -27,7 +29,7 @@ Pick a piece you're wearing (from any Penumbra mod), change it, and see it chang
 
 **Hair**
 - **Bones and physics** for hair that sits still like a helmet: put it on a game hairstyle's own skeleton (Tailor picks the best fit), or give it bones of its own.
-- **Held:** long hair swings as one piece, front and back, and keeps off your body instead of sinking into it.
+- **Held:** long hair swings as one piece, front and back, and keeps off your body instead of sinking into it. On short hair (bobs, ear length) the top stays still and only the ends sway.
 - **Movement:** bounce, swing, weight, wind - and keep it off your body (breasts, upper chest, upper back, butt).
 - **Under hats:** pick which parts of the hair hide when you wear a hat.
 - **Another race:** make a hairstyle for another race, fitted to its head.
@@ -50,9 +52,9 @@ Pick a piece you're wearing (from any Penumbra mod), change it, and see it chang
 **And**
 - **Projects:** your work is kept as you go and can be opened again, with earlier copies to go back to.
 - A **body view** that shows where a piece jiggles, problem spots, and hair bones.
-- A **Physics** tab that shows what your physics mod does.
+- A **Physics** tab that shows what your physics mod does, and changes how much each area swings and bounces (saved as its own mod).
 - **Backups** of every save and every texture change, in a folder you pick, one click to put them back.
-- Open a piece from **any installed mod**, on or off.
+- Open a piece from **any installed mod**, on or off, and export a mod as one **.pmp** file.
 
 ## Install
 

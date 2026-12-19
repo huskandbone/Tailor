@@ -59,4 +59,31 @@ public static class ModModels
                     .Select(m => { m.GamePaths.Sort(StringComparer.Ordinal); return m; })
                     .OrderBy(m => m.Slot, StringComparer.Ordinal).ThenBy(m => m.RelPath, StringComparer.OrdinalIgnoreCase).ToList();
     }
+
+    /// <summary>0.2.82: what a model needs from its own mod to look right on you while that mod is off (game path -> file on
+    /// disk): the materials, textures and bones of the option it's in, then, from the other options, what belongs to the same
+    /// piece - the first one the mod has of each.</summary>
+    public static Dictionary<string, string> Along(ModOptions mod, string relPath, IEnumerable<string> gamePaths)
+    {
+        var res = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        string model = Norm(relPath);
+        var folders = gamePaths.Select(g => Norm(g).ToLowerInvariant()).Where(g => g.Contains("/model/"))
+                               .Select(g => g[..(g.IndexOf("/model/", StringComparison.Ordinal) + 1)]).Distinct().ToList();
+        var all = mod.Containers().Select(c => c.Node["Files"] as JsonObject).Where(f => f != null)
+                     .Select(f => f!.Where(kv => kv.Value is JsonValue v && v.TryGetValue<string>(out var r) && r.Length > 0)
+                                    .Select(kv => (game: Norm(kv.Key).ToLowerInvariant(), rel: Norm(kv.Value!.GetValue<string>()))).ToList()).ToList();
+        bool Has(List<(string game, string rel)> f) => f.Any(x => string.Equals(x.rel, model, StringComparison.OrdinalIgnoreCase));
+        void Take(IEnumerable<(string game, string rel)> files)
+        {
+            foreach (var (g, r) in files)
+            {
+                if (g.EndsWith(".mdl", StringComparison.Ordinal) || res.ContainsKey(g)) continue;
+                var full = Path.GetFullPath(Path.Combine(mod.Root, r));
+                if (File.Exists(full)) res[g] = full;
+            }
+        }
+        if (all.FirstOrDefault(Has) is { } own) Take(own);
+        foreach (var f in all) Take(f.Where(x => folders.Any(d => x.game.StartsWith(d, StringComparison.Ordinal))));
+        return res;
+    }
 }

@@ -18,6 +18,10 @@ public sealed class ProjectAdd
     public int Mesh, Section = -1;
     public int[]? Tris;
     public bool Hair, FrontOnly, ShortOnly, NoScalp, SideOnly, Picked;
+    public string PickedFrom = "";       // 0.2.65: picked out of this added section (by its name)
+    public bool OwnLook;                 // 0.2.66: an added hair section keeps its own material (else the base hair's)
+    public string Piercing = "";         // 0.2.78: one of Neolithe's piercings (Piercings.Kind.Key)
+    public bool OnBaseBones;             // 0.2.67: an added hair section rides this hair's bones (else the ones it came with)
 }
 
 public sealed class ProjectCut { public float X, Y, Z, Radius; public bool Piece; }
@@ -37,6 +41,7 @@ public sealed class Project
     public string OpenedSha = "";        // the file as it was when the work started on it
     // the work
     public EditSettings Edit = new();
+    public SavedHair? Hair;              // 0.2.82: a hair's bones, how they're placed and how they move (null: not a hair, or an older project)
     public List<int> MashOff = new();
     public List<ProjectAdd> Adds = new();
     public List<ProjectCut> Cuts = new();
@@ -45,19 +50,21 @@ public sealed class Project
     [JsonIgnore] public bool FromHistory;
 
     public string Label => $"{Slot} - {ModName}";
-    public bool IsMashup => MashOff.Count > 0 || Cuts.Count > 0 || Adds.Any(a => !a.Picked && a.Section < 0);
+    public bool IsMashup => MashOff.Count > 0 || Cuts.Count > 0 || Adds.Any(a => !a.Picked && a.Section < 0 && a.Piercing.Length == 0);
     public string Summary
     {
         get
         {
             var bits = new List<string>();
-            int added = Adds.Count(a => !a.Picked && a.Section < 0);
+            int added = Adds.Count(a => !a.Picked && a.Section < 0 && a.Piercing.Length == 0), pierced = Adds.Count(a => a.Piercing.Length > 0);
             if (MashOff.Count > 0) bits.Add($"{MashOff.Count} section(s) left out");
             if (added > 0) bits.Add($"{added} added");
+            if (pierced > 0) bits.Add($"{pierced} piercing(s)");
             if (Cuts.Count > 0) bits.Add($"{Cuts.Count} cut(s)");
             int parts = Adds.Count(a => a.Picked || a.Section >= 0);
             if (parts > 0) bits.Add($"{parts} part(s) of their own");
             if (Edit.Any) bits.Add("edits");
+            if (Hair is { On: true }) bits.Add(Hair.Bones.Held && Hair.Bones.Game && !Hair.Bones.Manual ? "Held" : "hair bones");
             return bits.Count > 0 ? string.Join(", ", bits) : "no changes";
         }
     }

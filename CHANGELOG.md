@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.2.88
+
+Everything new since 0.2.64:
+
+- **Held works on short hair:** bobs, ear length and anything down to the neck. The top stays with your head and only the
+  ends sway. Pick from the game's own short hair bones, and set how much the ends sway. Long hair on Held is as it was.
+  The Bones tab now says what Held does and how it works.
+- **Refit by body:** pick a body by name (Neolithe, Bibo+, TBSE, TBSE-X, W25, Q25...), then its shape. Tailor finds the ones
+  you have. A refit to another body is saved as a new mod, and the one you started from stays as it is. Cloth comes out
+  smoother, and studs, buckles and bows keep their shape.
+- **Fix clipping** covers the skin that shows without leaving a bump, and **Fix all clipping** does the whole piece at once.
+- **Brushes on your character:** they work in the game as well as in the body view (hold Alt to move the camera). New Relax
+  and Bridge brushes, a Limit on how far they may move anything, Redo, and Shift-click to lock a part.
+- **Select** picks a whole chain, ring or strand with one click, on any piece, so you can move it on its own.
+- **Piercings:** with the Neolithe body installed, put its piercings on any women's top or legs.
+- **On/off switches:** give any part its own tick in Penumbra.
+- **Body physics:** change how much each area swings and bounces on the Physics tab, saved as a mod of its own.
+- **Hair mashups:** added hair sits over the hair under it, takes its colour, and can bring its own bones.
+- **Neighbours follow:** moving a part takes the parts beside it along, so no gap opens.
+- **Export .pmp:** pack a mod into one file from Tailor.
+- Fixed: a hair or piece from a mod that's switched off now shows with its own textures; Projects bring a hair's bones back;
+  the outfit list is complete after closing a piece; Movement works right after "Wear hairstyle"; restoring a backup also
+  takes out files that later saves added; a crash on very detailed pieces.
+
 ## 0.2.64
 
 Everything new since 0.2.21:

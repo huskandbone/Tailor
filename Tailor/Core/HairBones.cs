@@ -36,6 +36,8 @@ public sealed class HairBoneSettings
     /// <summary>0.2.15: on the game's side hair skeleton (HeldHair.Skel), long front hair held the way that skeleton is meant to be used.</summary>
     public bool Held;
     public bool OnHeld => Game && Held;
+    /// <summary>0.2.80: the skeleton short hair is held on (ShortHeld); 0 = Tailor picks it.</summary>
+    public int ShortSkel;
     public HairBoneSettings Clone()
     {
         var c = (HairBoneSettings)MemberwiseClone();
@@ -818,6 +820,8 @@ public sealed class HairBoneFiles
     /// <summary>0.2.15, held hair: this one is before its weights are made; this makes them for the bones a finished hair rides (HeldHair.Pick).</summary>
     public Func<IReadOnlySet<string>, HairBoneFiles>? HeldFor;
     public string HeldShort = "";
+    /// <summary>0.2.80: nothing on this hair hangs down: it's held on a short hair skeleton (GameSkel, ShortHeld).</summary>
+    public bool Short;
     /// <summary>0.1.29: only the physics file (the hair's own, its movement changed) - no skeleton, no EST edit.</summary>
     public bool PhybOnly;
     public List<string> Notes = new();

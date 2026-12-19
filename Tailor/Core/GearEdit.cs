@@ -23,6 +23,7 @@ public sealed class MeshEdit
     public Vector3 Rotate;               // degrees about x, y, z
     public Vector3 Scale = Vector3.One;
     public float Inflate;                // metres along the surface normal
+    public float DragNear;               // 0.2.73: moving this part drags the other parts' points within this (metres) along, fading
     public bool Reweight;                // all bones from the body
     public bool NoYas;                   // leave this piece out of YAS (0.1.0; the slider replaced it)
     public float Jiggle = 1f;            // how much of the YAS jiggle this part takes: 0 = none, 1 = like the skin (0.1.15: no more than that)
@@ -44,13 +45,15 @@ public sealed class MeshEdit
 }
 
 /// <summary>A brush stroke from the body view: a small fix around a spot.</summary>
-public enum StrokeKind { Grab, Push, FixClip, CopySkin, Smooth, Stiffen, Loosen, Paint, BlurBounce, SmoothShape, Group, Strand, FitOnto }
+public enum StrokeKind { Grab, Push, FixClip, CopySkin, Smooth, Stiffen, Loosen, Paint, BlurBounce, SmoothShape, Group, Strand, FitOnto, Cover, Relax, Bridge }   // Cover: 0.2.68-0.2.70 only (taken out in 0.2.71: Grab does it); kept so old projects read
 
 public sealed class Stroke
 {
     public StrokeKind Kind;
     public Vector3 Center;               // in the piece's own (edited) space
     public float Radius = 0.02f;         // metres
+    public float Limit;                  // 0.2.73: the most this stroke may move a point (metres); 0 = no limit
+    public int[]? Skip;                  // 0.2.74: locked parts (Shift-click) the stroke leaves alone
     public Vector3 Delta;                // Grab: how far the middle moves
     public float Amount;                 // Push: metres along the surface (minus = pull in); FixClip: gap to leave over the skin;
                                          // BlurBounce (0.2.2): how far the bounce is spread, metres
@@ -64,8 +67,9 @@ public sealed class Stroke
                                          // fade at the rim), 2 point (strong in the middle only)
     public string Against = "";          // 0.2.52, FitOnto: the donor it sits on
     public bool Into;                    // 0.2.52, FitOnto: tucked in, not over
-    public bool Shapes => Kind is StrokeKind.Grab or StrokeKind.Push or StrokeKind.FixClip or StrokeKind.SmoothShape or StrokeKind.Strand or StrokeKind.FitOnto;
-    public bool Hits(int part) => Part < 0 || Part == part;
+    public bool Shapes => Kind is StrokeKind.Grab or StrokeKind.Push or StrokeKind.FixClip or StrokeKind.SmoothShape or StrokeKind.Strand or StrokeKind.FitOnto
+                          or StrokeKind.Relax or StrokeKind.Bridge;
+    public bool Hits(int part) => (Part < 0 || Part == part) && (Skip == null || Array.IndexOf(Skip, part) < 0);
     /// <summary>Smooth fall-off: 1 in the middle, 0 at the edge ((1 - t^2)^2).</summary>
     public float Falloff(Vector3 p) => FalloffWithin(p, Radius);
     /// <summary>The same fall-off out to another reach (0.2.13: at least the next points round on cloth with big triangles).</summary>
@@ -148,6 +152,10 @@ public sealed class EditSettings
     public HairSettings Hair = new();                    // hair: weights made fresh
     /// <summary>0.1.29, hair: parts (by number in LOD 0) set to hide under hats (the game's atr_kam attribute) or to stay.</summary>
     public Dictionary<int, bool> HatHide = new();
+    /// <summary>0.2.74: parts that get an on/off switch in Penumbra when saved: part -> its name in the switch list.</summary>
+    public SortedDictionary<int, string> Switches = new();
+    /// <summary>0.2.74: the switch names (atrx_...) go on the parts only when saving (Save sets it): the preview shows them all.</summary>
+    [System.Text.Json.Serialization.JsonIgnore] public string SwitchTag = "";
     public List<Stroke> Strokes = new();                 // brush fixes, in order
 
     public MeshEdit For(int slot) => Meshes.TryGetValue(slot, out var e) ? e : Empty;
@@ -155,12 +163,12 @@ public sealed class EditSettings
 
     public bool AnyTight => Yas.Fit == ClothFit.Tight || Meshes.Values.Any(m => m.Fit == ClothFit.Tight);
     public bool NeedsBody => Yas.Enabled || FollowOtherBody || AnyTight || Meshes.Values.Any(m => m.Reweight) || Whole.Reweight
-                             || Strokes.Any(k => k.Kind is StrokeKind.FixClip or StrokeKind.CopySkin);
+                             || Strokes.Any(k => k.Kind == StrokeKind.CopySkin && k.Against is "" or Tailor.Core.Follow.Body);
     public bool Follows => Tailor.Core.Follow.Active(Whole.Follow) || Meshes.Values.Any(m => Tailor.Core.Follow.Active(m.Follow));
     /// <summary>Anything that changes points or weights.</summary>
     public bool Fits => Meshes.Values.Any(m => m.FitOnto.Length > 0);     // 0.2.55: Fit onto counts as a change
     public bool AnyButHats => NeedsBody || RemoveYas || Follows || Fits || Strokes.Count > 0 || Whole.MovesPoints || Meshes.Values.Any(m => m.MovesPoints) || HairActive || RefitOn;
-    public bool Any => AnyButHats || HatHide.Count > 0;
+    public bool Any => AnyButHats || HatHide.Count > 0 || Switches.Count > 0;
     /// <summary>A hair edit: a sway slider moved, weights moved or made fresh, a stiffen / loosen brush.</summary>
     public bool HairActive => Whole.Sway != 1f || Whole.Source is HairSource.Moved or HairSource.Fresh or HairSource.Held
                               || Meshes.Values.Any(m => m.Sway != 1f || m.Source is HairSource.Moved or HairSource.Fresh or HairSource.Held)
@@ -173,12 +181,31 @@ public sealed class EditSettings
         return e.Follow.Length > 0 ? (e.Follow, e.FollowBends) : (Whole.Follow, Whole.FollowBends);
     }
 
+    /// <summary>0.2.78: parts got other numbers (an added one was taken out): every setting and brush stroke goes with its part.
+    /// to: a part's new number, -1 when it's gone (its settings and its own strokes go too).</summary>
+    public void Renumber(Func<int, int> to)
+    {
+        Dictionary<int, T> Move<T>(IEnumerable<KeyValuePair<int, T>> d) => d.Where(k => to(k.Key) >= 0).ToDictionary(k => to(k.Key), k => k.Value);
+        string Name(string what) => Tailor.Core.Follow.PartOf(what) is var n and >= 0 ? (to(n) >= 0 ? $"part:{to(n)}" : "") : what;
+        Meshes = Move(Meshes); HatHide = Move(HatHide); Switches = new SortedDictionary<int, string>(Move(Switches));
+        foreach (var e in Meshes.Values.Append(Whole)) { e.Follow = Name(e.Follow); e.FitOnto = Name(e.FitOnto); }
+        Strokes = Strokes.Where(k => k.Part < 0 || to(k.Part) >= 0).ToList();
+        foreach (var k in Strokes)
+        {
+            if (k.Part >= 0) k.Part = to(k.Part);
+            k.Skip = k.Skip?.Select(to).Where(i => i >= 0).ToArray();
+            k.Against = Name(k.Against);
+        }
+    }
+
     public EditSettings Clone()
     {
         var c = new EditSettings { Whole = Whole.Clone(), Yas = Yas.Clone(), RemoveYas = RemoveYas, MatchSeams = MatchSeams, Hair = Hair.Clone(), Strokes = Strokes.Select(k => k.Clone()).ToList(),
                                    FollowOtherBody = FollowOtherBody, Slot = Slot, RefitFrom = RefitFrom, RefitTo = RefitTo, RefitLabel = RefitLabel };
         foreach (var kv in Meshes) c.Meshes[kv.Key] = kv.Value.Clone();
         foreach (var kv in HatHide) c.HatHide[kv.Key] = kv.Value;
+        foreach (var kv in Switches) c.Switches[kv.Key] = kv.Value;
+        c.SwitchTag = SwitchTag;
         return c;
     }
 }
@@ -205,6 +232,9 @@ public sealed class NearestCache
     /// <summary>0.2.59: Fit onto's result per part, kept while that part's points (and what it fits onto) stay the same -
     /// so brushing or moving something else doesn't redo it. Not emptied by Clear.</summary>
     public readonly Dictionary<string, (long hash, ShapeField? field)> FitFields = new();
+    /// <summary>0.2.77: what each Fix clipping dab did, kept like FitFields; and the skin they were measured against.</summary>
+    public readonly Dictionary<string, (long hash, ShapeField? field)> ClipFields = new();
+    public string ClipSkinKey = ""; public BodySurface? ClipSkin; public object? ClipSkinOf;
     /// <summary>0.2.59: the weights under each point of a part that bends with another model, kept while its points stay.</summary>
     public readonly Dictionary<(int mi, int l, string what), (long hash, object donor, Dictionary<string, float>[] per, float[] dists)> FollowPer = new();
     public void Clear() { Hits.Clear(); Soft.Clear(); SoftKeys.Clear(); OwnHits.Clear(); OtherHits.Clear(); OtherFor = null; Fields = null; Key = ""; }
@@ -240,6 +270,7 @@ public sealed class EditResult
     public int HairFresh, HairMoved, HairPosed;      // HairPosed (0.1.24): points reshaped by posed locks
     public List<HairPartCheck>? HairCheck;
     public int HairHeld;                             // 0.2.15: points held in front or behind (LOD 0)
+    public int HairShort;                            // 0.2.80: points of short hair held (LOD 0)
     /// <summary>0.2.15: per part (LOD 0 number), each point's group and the side of the head its piece is on.</summary>
     public Dictionary<int, (HairGroup[] group, sbyte[] side)> HairGroups = new();
     public SortedSet<string> SeamWith = new(StringComparer.Ordinal), SeamOpenWith = new(StringComparer.Ordinal);
@@ -639,10 +670,10 @@ public static class GearEditor
         var sb = new System.Text.StringBuilder();
         sb.Append(body?.GetHashCode() ?? 0).Append('|');
         if (s.RefitOn) sb.Append("refit:").Append(s.RefitFrom).Append('>').Append(s.RefitTo).Append('|');
-        void M(MeshEdit e) => sb.Append(e.FollowNear).Append(e.Move).Append(e.Rotate).Append(e.Scale).Append(e.Inflate).Append(e.FitOnto).Append(e.FitInto).Append(e.FitCover).Append(e.FitGap).Append(';');
+        void M(MeshEdit e) => sb.Append(e.FollowNear).Append(e.DragNear).Append(e.Move).Append(e.Rotate).Append(e.Scale).Append(e.Inflate).Append(e.FitOnto).Append(e.FitInto).Append(e.FitCover).Append(e.FitGap).Append(';');
         M(s.Whole);
         foreach (var kv in s.Meshes.OrderBy(k => k.Key)) { sb.Append(kv.Key).Append(':'); M(kv.Value); }
-        foreach (var k in s.Strokes.Where(k => k.Shapes)) sb.Append(k.Kind).Append(k.Center).Append(k.Radius).Append(k.Delta).Append(k.Amount).Append(k.Strength).Append(k.Part).Append(k.Soft).Append(k.Edge).Append(';');
+        foreach (var k in s.Strokes.Where(k => k.Shapes)) sb.Append(k.Kind).Append(k.Center).Append(k.Radius).Append(k.Delta).Append(k.Amount).Append(k.Strength).Append(k.Part).Append(k.Soft).Append(k.Edge).Append(k.Limit).Append(k.Skip == null ? "" : string.Join(",", k.Skip)).Append(';');
         return sb.ToString();
     }
 
@@ -650,10 +681,15 @@ public static class GearEditor
     /// of Pull out; fields = what Fix clipping and Smooth shape strokes do (ShapeField, by stroke).</summary>
     public static Vector3 Sculpt(Vector3 q, Vector3 n, int part, IReadOnlyList<Stroke> strokes, BodySurface? body, IReadOnlyList<ShapeField?>? fields = null)
     {
+        var q0 = q;
         for (int i = 0; i < strokes.Count; i++)
         {
             var k = strokes[i];
-            if (k.Shapes && k.Hits(part)) q = SculptOne(q, n, k, fields != null && i < fields.Count ? fields[i] : null, body);
+            if (!k.Shapes || !k.Hits(part)) continue;
+            var r = SculptOne(q, n, k, fields != null && i < fields.Count ? fields[i] : null, body);
+            // 0.2.74: Limit is the furthest the brushes may take a point from where it was, all strokes together
+            if (k.Limit > 0) { var d = r - q0; float l = d.Length(); if (l > k.Limit) r = q0 + d * (k.Limit / l); }
+            q = r;
         }
         return q;
     }
@@ -703,10 +739,11 @@ public static class GearEditor
     }
 
     static ShapeField?[] BuildFields(MdlFile m, IReadOnlyList<Stroke> strokes, BodySurface? body, Func<int, bool> staysPut, Func<int, int, Vector3[], Vector3[]> points,
-                                     Func<string, BodySurface?>? against = null, NearestCache? keep = null)
+                                     Func<string, BodySurface?>? against = null, NearestCache? keep = null, Func<BodySurface?>? clipSkin = null)
     {
         var fields = new ShapeField?[strokes.Count];
         if (!strokes.Any(k => k.Shapes)) return fields;
+        BodySurface? skin() => clipSkin != null ? clipSkin() : body;
         var P = new List<Vector3>(); var N = new List<Vector3>(); var part = new List<int>();
         var tris = new List<(int, int, int)>();
         int k0 = 0;
@@ -729,9 +766,30 @@ public static class GearEditor
             if (!k.Shapes) continue;
             // on cloth with big triangles a small brush would catch one point alone: reach at least the next points round
             float edge = ShapeField.EdgeNear(k.Center, MathF.Max(k.Radius, 0.01f), P, tris) * 2.2f;
-            if (k.Kind == StrokeKind.FixClip && body != null && !body.Empty) fields[s] = ShapeField.FixClip(k, P, part, tris, body, edge);
+            if (k.Kind == StrokeKind.FixClip && skin() is { Empty: false } sk)
+            {
+                // the same dab on the same cloth: the same answer as last time (a long drag is many dabs)
+                string fk = $"clip|{k.Center}|{k.Radius}|{k.Part}|{k.Amount}|{k.Soft}|{(k.Skip == null ? "" : string.Join(",", k.Skip))}"; long fh = Hash(P, sk);
+                if (keep != null && keep.ClipFields.TryGetValue(fk, out var had) && had.hash == fh) fields[s] = had.field;
+                else { fields[s] = ShapeField.FixClip(k, P, N, part, tris, sk, edge); if (keep != null) { if (keep.ClipFields.Count > 400) keep.ClipFields.Clear(); keep.ClipFields[fk] = (fh, fields[s]); } }
+            }
             else if (k.Kind == StrokeKind.SmoothShape) fields[s] = ShapeField.Smooth(k, P, part, tris);
+            else if (k.Kind == StrokeKind.Relax) fields[s] = ShapeField.Smooth(k, P, part, tris, relax: true);
+            else if (k.Kind == StrokeKind.Bridge) fields[s] = ShapeField.Bridge(k, P, N, part, tris);
             else if (k.Kind == StrokeKind.Strand) fields[s] = ShapeField.Strand(k, P, part, tris);
+            else if (k.Kind == StrokeKind.FitOnto && k.Against == Follow.HairBase)
+            {
+                // 0.2.66: an added hair section over the rest of the hair (every part not being fitted itself)
+                var fitting = strokes.Where(x => x.Kind == StrokeKind.FitOnto && x.Against == Follow.HairBase).Select(x => x.Part).ToHashSet();
+                string fk = $"hair|{k.Part}|{k.Amount}";
+                long fh = Hash(P);
+                if (keep != null && keep.FitFields.TryGetValue(fk, out var had) && had.hash == fh) fields[s] = had.field;
+                else
+                {
+                    fields[s] = ShapeField.HairOver(k, P, part, tris, i => !fitting.Contains(part[i]));
+                    if (keep != null) { if (keep.FitFields.Count > 32) keep.FitFields.Clear(); keep.FitFields[fk] = (fh, fields[s]); }
+                }
+            }
             else if (k.Kind == StrokeKind.FitOnto && (!k.Into && k.Against == Follow.Piece && against?.Invoke(Follow.PieceShell) is { Empty: false } sh ? sh : against?.Invoke(k.Against)) is { Empty: false } on)
             {
                 var hidden = k.Against == Follow.Added ? against!(Follow.Piece) : null;
@@ -810,6 +868,14 @@ public static class GearEditor
                 if (part >= 0 && part < lm.Count && m.SetMeshAttribute(lm[part], HatAttribute, hide)) res.HatParts++;
             }
         if (res.HatParts > 0) res.Report.Add("Changed which parts hide under hats.");
+        // 0.2.74: on/off switches - each switched part gets its own attribute (on every LOD), switched by the mod's "Show parts"
+        if (s.SwitchTag.Length > 0)
+            for (int lod = 0; lod < m.LodCount; lod++)
+            {
+                var lm = m.LodMeshes(lod).ToList();
+                for (int part = 0; part < lm.Count; part++)      // on the switched parts, off the others (a switch taken off)
+                    if (m.SetMeshAttribute(lm[part], PartSwitches.Attr(s.SwitchTag, part), s.Switches.ContainsKey(part))) res.HatParts++;
+            }
         if (!s.AnyButHats)
         {
             res.Bytes = res.Repaired || res.NamesRepaired || res.HatParts > 0 ? m.Write() : original;
@@ -844,6 +910,10 @@ public static class GearEditor
             if (pe.FitOnto.Length > 0)
                 shapeStrokes.Add(new Stroke { Kind = StrokeKind.FitOnto, Part = pk, Radius = 10f, Amount = pe.FitGap, Soft = 0.015f, Strength = 1f,
                                               Against = pe.FitOnto, Into = pe.FitInto, Delta = new Vector3(0, pe.FitCover, 0) });
+        // 0.2.73: a moved part with "neighbours follow": the other parts' points near where it was come along, fading
+        foreach (var (pk, pe) in s.Meshes.OrderBy(k => k.Key))
+            if (pe.DragNear > 0 && (pe.Move != Vector3.Zero || pe.Rotate != Vector3.Zero || pe.Scale != Vector3.One))
+                shapeStrokes.Add(new Stroke { Kind = StrokeKind.FitOnto, Part = -1, Radius = pe.DragNear, Amount = pk, Strength = 1f, Against = Follow.Near });
         var weightStrokes = s.Strokes.Where(k => k.Kind == StrokeKind.CopySkin).ToList();
         var smoothStrokes = s.Strokes.Where(k => k.Kind == StrokeKind.Smooth).ToList();
         // rigid "follows" weights per part, worked out on LOD 0 and reused for the other LODs
@@ -880,6 +950,8 @@ public static class GearEditor
             rf = cache.RefitMoves;
         }
         else if (s.RefitOn) throw new MdlException("The body shapes for the refit are still loading - a moment.");
+        // the body the shape brushes go by: the one being refitted to, else yours
+        var shapeBody = rf != null && refit!.Target is { Empty: false } tgt ? tgt : body;
         var lo = new Vector3(float.MaxValue); var hi = new Vector3(float.MinValue);
         var addedBones = new HashSet<string>();
         int startBones = m.BoneNames.Count;
@@ -944,6 +1016,23 @@ public static class GearEditor
                 }
             return heldLods[l] = parts.ToDictionary(x => x.Mesh);
         }
+        // 0.2.80: short hair held - where it ends all round the head, told from the whole hair as it's edited
+        ShortHeld? shortHair = null; bool shortTried = false;
+        ShortHeld? Short()
+        {
+            if (shortTried || !hairOn || rig is not { ShortHeld: true }) return shortHair;
+            shortTried = true;
+            var pts = new List<Vector3>();
+            int no = -1;
+            foreach (int hi in m.LodMeshes(0))
+            {
+                no++;
+                var hm = m.Meshes[hi];
+                if (hm.VertexCount == 0 || hm.BoneTableIndex >= m.BoneTables.Count) continue;
+                pts.AddRange(MovedPoints(hi, no).Select((p, v) => rig.Point(p, WeightsOf(m, hi, v, m.BoneTables[hm.BoneTableIndex]))));
+            }
+            return shortHair = ShortHeld.On(rig, pts);
+        }
         Vector3[] PointsOf(int mi, int part, bool sculptToo, Vector3[]? normalsOut)
         {
             var e0 = s.For(part);
@@ -975,7 +1064,7 @@ public static class GearEditor
                         if (puff0 != 0) q += nn0 * puff0;
                     }
                     if (normalsOut != null && v < normalsOut.Length) normalsOut[v] = nn0;
-                    if (sculpt0) q = Sculpt(q, nn0, part, shapeStrokes, body, fields);
+                    if (sculpt0) q = Sculpt(q, nn0, part, shapeStrokes, shapeBody, fields);
                     p = q;
                 }
                 res0[v] = p;
@@ -985,8 +1074,78 @@ public static class GearEditor
         // 0.2.13: Fix clipping and Smooth shape look at the cloth around each spot - worked out once, on LOD 0
         fields = cache.Fields;
         if (fields == null && shapeStrokes.Count > 0)
-            cache.Fields = fields = BuildFields(m, shapeStrokes, body, StaysPut, (mi, part, nrm) => PointsOf(mi, part, false, nrm),
-                                                what => DonorFor(what)?.Surface, cache);
+        {
+            cache.Fields = fields = BuildFields(m, shapeStrokes, shapeBody, StaysPut, (mi, part, nrm) => PointsOf(mi, part, false, nrm),
+                                                what => DonorFor(what)?.Surface, cache, ClipSkin);
+            for (int si = 0; si < shapeStrokes.Count; si++)
+                if (shapeStrokes[si] is { Kind: StrokeKind.FitOnto, Against: Follow.Near } nk) fields[si] = NearField(nk);
+        }
+        // 0.2.77: what cloth is to cover: the skin the piece carries, as it is now, and the body under it - the one it's being
+        // refitted to, not the one you wear (against that one, a top made for a bigger body never seemed to clip)
+        BodySurface? ClipSkin()
+        {
+            string key = $"{cache.RefitKey}|{(rf != null)}|" + string.Join(";", m.LodMeshes(0).Select((mi, k) => (mi, k)).Where(x => BodySurface.IsSkinMaterial(MatOf(x.mi))).Select(x => Xform(s.For(x.k), pivots.TryGetValue(x.k, out var pv) ? pv : wholePivot).ToString())) + Xform(s.Whole, wholePivot);
+            if (cache.ClipSkin != null && cache.ClipSkinKey == key && ReferenceEquals(cache.ClipSkinOf, (object?)shapeBody ?? original)) return cache.ClipSkin;
+            var sk = new BodySurface(); var none = new Dictionary<string, float>();
+            void Take(IReadOnlyList<Vector3> p, IReadOnlyList<Vector3> n, IEnumerable<(int a, int b, int c)> t)
+            {
+                int off = sk.P.Count; sk.P.AddRange(p); sk.N.AddRange(n); for (int i = 0; i < p.Count; i++) sk.W.Add(none);
+                foreach (var (a, b, c) in t) sk.Tris.Add((off + a, off + b, off + c));
+            }
+            if (shapeBody != null && !shapeBody.Empty && shapeBody.N.Count == shapeBody.P.Count) Take(shapeBody.P, shapeBody.N, shapeBody.Tris);
+            int part = 0;
+            foreach (int mi in m.LodMeshes(0))
+            {
+                int pt = part++; int nv = m.Meshes[mi].VertexCount;
+                if (nv == 0 || !BodySurface.IsSkinMaterial(MatOf(mi)) || m.Element(mi, VUsage.Position) == null) continue;
+                var nn = new Vector3[nv]; var pp = PointsOf(mi, pt, false, nn); var idx = m.ReadIndices(mi); var t = new List<(int, int, int)>();
+                for (int i = 0; i + 2 < idx.Length; i += 3) if (idx[i] < nv && idx[i + 1] < nv && idx[i + 2] < nv && idx[i] != idx[i + 1] && idx[i + 1] != idx[i + 2] && idx[i] != idx[i + 2]) t.Add((idx[i], idx[i + 1], idx[i + 2]));
+                Take(pp, nn, t);
+            }
+            sk.Build();
+            cache.ClipSkin = sk; cache.ClipSkinKey = key; cache.ClipSkinOf = (object?)shapeBody ?? original;
+            return sk;
+        }
+        ShapeField NearField(Stroke k)
+        {
+            // where the moved part was (with the whole piece's own move) and how far each of its points went
+            int moved = (int)k.Amount;
+            var lod0 = m.LodMeshes(0).ToList();
+            var moves = new List<(Vector3 at, Vector3 move)>();
+            if (moved < 0 || moved >= lod0.Count) return ShapeField.FromMoves(0.004f, moves);
+            int mmi = lod0[moved];
+            var pe0 = m.Element(mmi, VUsage.Position);
+            if (pe0 == null) return ShapeField.FromMoves(0.004f, moves);
+            var placed = PointsOf(mmi, moved, false, null);
+            var wholeOnly = Xform(s.Whole, wholePivot);
+            float R = MathF.Max(0.002f, k.Radius);
+            var grid = new Dictionary<(int, int, int), List<(Vector3 was, Vector3 d)>>();
+            (int, int, int) C(Vector3 p) => ((int)MathF.Floor(p.X / R), (int)MathF.Floor(p.Y / R), (int)MathF.Floor(p.Z / R));
+            for (int v = 0; v < placed.Length; v++)
+            {
+                var o4 = m.ReadVec(mmi, pe0, v);
+                var was = Vector3.Transform(new Vector3(o4.X, o4.Y, o4.Z), wholeOnly);
+                var c = C(was);
+                if (!grid.TryGetValue(c, out var li)) grid[c] = li = new();
+                li.Add((was, placed[v] - was));
+                moves.Add((placed[v], Vector3.Zero));       // the part itself is already where it goes
+            }
+            for (int pt = 0; pt < lod0.Count; pt++)
+            {
+                if (pt == moved || StaysPut(lod0[pt])) continue;
+                var pts = PointsOf(lod0[pt], pt, false, null);
+                foreach (var q in pts)
+                {
+                    var (cx, cy, cz) = C(q); float bd = float.MaxValue; Vector3 bm = Vector3.Zero;
+                    for (int a = -1; a <= 1; a++) for (int b = -1; b <= 1; b++) for (int cc = -1; cc <= 1; cc++)
+                        if (grid.TryGetValue((cx + a, cy + b, cz + cc), out var li))
+                            foreach (var (was, d) in li) { float dd = Vector3.DistanceSquared(was, q); if (dd < bd) { bd = dd; bm = d; } }
+                    float f = bd < R * R ? ShapeField.Fall(MathF.Sqrt(bd) / R) : 0f;
+                    moves.Add((q, bm * f));
+                }
+            }
+            return ShapeField.FromMoves(0.004f, moves);
+        }
         for (int l = 0; l < m.LodCount; l++)
         {
             var lodMeshes = m.LodMeshes(l).ToList();
@@ -1160,6 +1319,12 @@ public static class GearEditor
                     }
                     else if (hsrc == HairSource.Held && Held(l) is { } heldParts && heldParts.TryGetValue(mi, out var hp))
                         autoW = Enumerable.Range(0, me.VertexCount).Select(v => heldHair!.Weights(hp, v)).ToArray();
+                    else if (hsrc == HairSource.Held && me.VertexCount > 0 && Short() is { } sh)
+                    {
+                        var at = MovedPoints(mi, part);
+                        autoW = Enumerable.Range(0, me.VertexCount).Select(v => { var w = WeightsOf(m, mi, v, table); return sh.Weights(rig!.Point(at[v], w), w, s.Hair.ShortSway); }).ToArray();
+                        if (l == 0) res.HairShort += me.VertexCount;
+                    }
                 }
                 // 0.1.24: posed locks reshape the hair riding them (its fresh weights say how much)
                 bool pose = autoW != null && rig != null && rig.PoseDelta.Count > 0;
@@ -1224,7 +1389,7 @@ public static class GearEditor
                         var q = Vector3.Transform(Vector3.Transform(p, meshX), wholeX);
                         var nn = ne != null ? Dir(Dir(n, e), s.Whole) : Vector3.UnitY;
                         if (puff != 0) q += nn * puff;
-                        if (sculpt) q = Sculpt(q, nn, slot - 1, shapeStrokes, body, fields);
+                        if (sculpt) q = Sculpt(q, nn, slot - 1, shapeStrokes, shapeBody, fields);
                         var poseTurn = Matrix4x4.Identity;
                         if (pose)
                         {
@@ -1259,9 +1424,9 @@ public static class GearEditor
                             var w4 = de.Type == 8 ? new Vector4((r + Vector3.One) / 2, d4.W) : new Vector4(r, d4.W);
                             m.WriteVec(mi, de, v, w4);
                         }
+                        if (Vector3.DistanceSquared(p, q) > 1e-10f) res.PointsMoved++;      // 0.2.72: only points that really moved
                         p = q;
                         lo = Vector3.Min(lo, q); hi = Vector3.Max(hi, q);
-                        res.PointsMoved++;
                     }
                     if (!doWeights) continue;
 
@@ -1475,10 +1640,14 @@ public static class GearEditor
                     }
                     foreach (var k in weightStrokes)
                     {
-                        if (!k.Hits(slot - 1) || body == null || body.Empty) continue;
+                        if (!k.Hits(slot - 1)) continue;
+                        // 0.2.65: from your body, or from another piece (Copy from)
+                        var src = k.Against is "" or Follow.Body ? (body == null || body.Empty ? null : new Donor { Surface = body }) : DonorFor(k.Against);
+                        if (src == null) continue;
                         float f = k.Falloff(p);
                         if (f <= 0) continue;
-                        var (sd, sw, _) = body.Nearest(p, 0.1f);
+                        var q = src.ToSurface != null ? src.ToSurface(p, baseW) : p;
+                        var (sd, sw, _) = src.Surface.Nearest(q, 0.1f);
                         float st = sw.Values.Sum();
                         if (sd > 0.1f || st <= 1e-6f) continue;
                         var mix = new Dictionary<string, float>();

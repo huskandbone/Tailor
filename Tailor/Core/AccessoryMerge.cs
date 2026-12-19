@@ -18,6 +18,9 @@ public static class AccessoryMerge
         /// <summary>0.2.29, hair: a section of the mesh (its triangles, by number) and its name; null = the whole mesh.</summary>
         public int[]? Tris { get; init; }
         public string Name { get; init; } = "";
+        /// <summary>0.2.65: its box (model space), for saying where it sits.</summary>
+        public System.Numerics.Vector3 Lo { get; init; }
+        public System.Numerics.Vector3 Hi { get; init; }
         public string Label => Name.Length > 0 ? $"{Name} ({Triangles:N0} triangles, {Short(Material)})"
                              : $"{Short(Material)} ({Triangles:N0} triangles){(Attributes.Count > 0 ? " - " + string.Join(", ", Attributes) : "")}";
     }
@@ -38,7 +41,24 @@ public static class AccessoryMerge
             int tris = (int)(me.IndexCount / 3);
             if (tris == 0) continue;
             string mat = me.MaterialIndex < m.MaterialNames.Count ? m.MaterialNames[me.MaterialIndex] : "";
-            res.Add(new Piece(mi, mat, tris, Enumerable.Range(me.SubMeshIndex, me.SubMeshCount).Where(si => si < m.Submeshes.Count).SelectMany(si => m.AttributesOf(m.Submeshes[si].AttributeMask)).Distinct().ToList()));
+            // 0.2.65: its box, to say where it sits
+            var lo = new System.Numerics.Vector3(float.MaxValue); var hi = new System.Numerics.Vector3(float.MinValue);
+            var pe = m.Element(mi, VUsage.Position);
+            if (pe != null)
+                for (int v = 0; v < me.VertexCount; v++) { var q = m.ReadVec(mi, pe, v); var p3 = new System.Numerics.Vector3(q.X, q.Y, q.Z); lo = System.Numerics.Vector3.Min(lo, p3); hi = System.Numerics.Vector3.Max(hi, p3); }
+            if (lo.X > hi.X) { lo = hi = System.Numerics.Vector3.Zero; }
+            res.Add(new Piece(mi, mat, tris, Enumerable.Range(me.SubMeshIndex, me.SubMeshCount).Where(si => si < m.Submeshes.Count).SelectMany(si => m.AttributesOf(m.Submeshes[si].AttributeMask)).Distinct().ToList()) { Lo = lo, Hi = hi });
+        }
+        // 0.2.65: several parts: each says where it sits and how big it is ("left side, lower, hangs 4 cm")
+        if (res.Count > 1)
+        {
+            var allLo = res.Select(r => r.Lo).Aggregate(System.Numerics.Vector3.Min); var allHi = res.Select(r => r.Hi).Aggregate(System.Numerics.Vector3.Max);
+            for (int i = 0; i < res.Count; i++)
+            {
+                var r = res[i];
+                string attrs = r.Attributes.Count > 0 ? " - " + string.Join(", ", r.Attributes) : "";
+                res[i] = r with { Name = $"Part {i + 1}: " + ClothMashup.Where(r.Lo, r.Hi, allLo, allHi) + attrs };
+            }
         }
         return res;
     }
@@ -79,6 +99,19 @@ public static class AccessoryMerge
         public int[]? Tris { get; init; }
         /// <summary>0.2.35: a section of the open piece itself, made a part of its own - keeps its own material as it is.</summary>
         public bool Own { get; init; }
+        /// <summary>0.2.66, hair mashups: wear this material of the open piece instead of bringing its own (the base hair's
+        /// look, so colour and shine match). Null: its own.</summary>
+        public string? UseMaterial { get; init; }
+    }
+
+    /// <summary>0.2.66: the material most of a model's triangles (LOD 0) use - a hair's own hair material - or "".</summary>
+    public static string MainMaterial(MdlFile m)
+    {
+        var count = new Dictionary<int, long>();
+        foreach (int mi in m.LodMeshes(0)) { var me = m.Meshes[mi]; count[me.MaterialIndex] = count.GetValueOrDefault(me.MaterialIndex) + me.IndexCount / 3; }
+        if (count.Count == 0) return "";
+        int best = count.MaxBy(kv => kv.Value).Key;
+        return best < m.MaterialNames.Count ? m.MaterialNames[best] : "";
     }
 
     public sealed class Result
@@ -127,9 +160,10 @@ public static class AccessoryMerge
             var dm = p.Model.Meshes[p.Mesh];
             string mat = dm.MaterialIndex < p.Model.MaterialNames.Count ? p.Model.MaterialNames[dm.MaterialIndex] : "";
             if (p.Own) done[(p.Mod + "\0own", mat)] = mat;
+            if (!string.IsNullOrEmpty(p.UseMaterial)) { done[(p.Mod + "\0use", mat)] = p.UseMaterial; }
             // 0.2.43: skin (a body material, "/mt_c0101b0001_bibo.mtrl"): the game gives it your own skin - kept by name, not copied
             if (Regex.IsMatch(mat, @"^/mt_c\d{4}b\d{4}_", RegexOptions.IgnoreCase)) done[(p.Mod, mat)] = mat;
-            if (!done.TryGetValue((p.Own ? p.Mod + "\0own" : p.Mod, mat), out var newName))
+            if (!done.TryGetValue((p.Own ? p.Mod + "\0own" : !string.IsNullOrEmpty(p.UseMaterial) ? p.Mod + "\0use" : p.Mod, mat), out var newName))
             {
                 var mtrl = FindMaterial(p, mat, get);
                 if (mtrl == null) { res.Notes.Add($"{Short(mat)}: its material file couldn't be found, so that piece wasn't added."); continue; }
@@ -211,7 +245,9 @@ public static class AccessoryMerge
 
     /// <summary>What saving a merged piece writes into its mod: the model where it is (modelRel), and the added pieces' files
     /// (game path -> bytes) under tailor_merge/, put into the game from every option that brings the model.</summary>
-    public static SavePlan PlanSave(string modRoot, string modelRel, byte[] model, IReadOnlyDictionary<string, byte[]> files, Func<byte[], string> sha)
+    /// <param name="switches">0.2.78: the parts with an on/off switch (with tag: PartSwitches.Tag) - the options are written once, with both.</param>
+    public static SavePlan PlanSave(string modRoot, string modelRel, byte[] model, IReadOnlyDictionary<string, byte[]> files, Func<byte[], string> sha,
+                                    string tag = "", IReadOnlyDictionary<int, string>? switches = null)
     {
         var plan = new SavePlan();
         var opts = new ModOptions(modRoot);
@@ -226,6 +262,7 @@ public static class AccessoryMerge
             plan.Files[rel] = bytes; Expect(rel);
             foreach (var c in providing) changed.Add(opts.SetFile(c, gp, rel));
         }
+        if (tag.Length > 0 && switches != null) changed.UnionWith(PartSwitches.Put(opts, tag, switches));
         foreach (var f in changed) { Expect(f); plan.Files[f] = opts.Bytes(f); }
         return plan;
     }

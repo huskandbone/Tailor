@@ -243,6 +243,7 @@ public sealed class BackupStore
     /// <summary>Puts a whole set back; the files as they are now are backed up first (as a set).</summary>
     public BackupEntry RestoreSet(BackupEntry e, string modRoot)
     {
+        var rels = e.Files.ToList();
         var old = new List<byte[]?>();
         for (int i = 0; i < e.Files.Count; i++)
         {
@@ -250,11 +251,30 @@ public sealed class BackupStore
             if (i >= e.ShasBefore.Count || Sha(b) != e.ShasBefore[i]) throw new IOException("This backup is damaged (its files don't match what was saved).");
             old.Add(e.Created.Contains(e.Files[i]) ? null : b);       // a file that wasn't there before goes again
         }
-        var now = e.Files.Select(r => { var t = Path.Combine(modRoot, r); return System.IO.File.Exists(t) ? System.IO.File.ReadAllBytes(t) : null; }).ToList();
-        var before = BackupSet(e.Mod, e.ModName, e.Files, now, e.ShasBefore, "before restoring " + e.Saved.ToString("g"));
-        try { WriteAll(modRoot, e.Files, old, now); }
+        // 0.2.65: files that LATER saves made (a skeleton under a new name, say) weren't there at this backup either: they go
+        // too (backed up with the rest first, so the restore can be undone)
+        foreach (var r in LaterCreated(e, modRoot))
+            if (!rels.Any(x => string.Equals(Norm(x), Norm(r), StringComparison.OrdinalIgnoreCase))) { rels.Add(r); old.Add(null); }
+        var now = rels.Select(r => { var t = Path.Combine(modRoot, r); return System.IO.File.Exists(t) ? System.IO.File.ReadAllBytes(t) : null; }).ToList();
+        var shaAfter = old.Select(b => b == null ? "" : Sha(b)).ToList();
+        var before = BackupSet(e.Mod, e.ModName, rels, now, shaAfter, "before restoring " + e.Saved.ToString("g"));
+        try { WriteAll(modRoot, rels, old, now); }
         catch { DropIfUnchanged(before, modRoot); throw; }
         return e;
+    }
+
+    /// <summary>0.2.65: files of this mod that saves after <paramref name="e"/> created, and that are still there.</summary>
+    List<string> LaterCreated(BackupEntry e, string modRoot)
+    {
+        var res = new List<string>();
+        foreach (var x in List(e.Mod))
+        {
+            if (x.Saved <= e.Saved || x.Note.StartsWith("before restoring", StringComparison.Ordinal)) continue;
+            foreach (var r in x.Created)
+                if (System.IO.File.Exists(Path.Combine(modRoot, r)) && !res.Any(y => string.Equals(Norm(y), Norm(r), StringComparison.OrdinalIgnoreCase)))
+                    res.Add(r);
+        }
+        return res;
     }
 
     BackupEntry Backup(string modDir, string modName, string relPath, byte[] current, string shaAfter, string note, SavedYas? settings = null)
@@ -364,6 +384,15 @@ public sealed class BackupStore
         try { WriteAtomic(target, old); }
         catch { if (before != null) DropIfUnchanged(before, modRoot); throw; }
         Prune(e.Mod, e.File);
+        // 0.2.65: and files later saves made (see RestoreSet), as a set of their own so it can be undone
+        var later = LaterCreated(e, modRoot);
+        if (later.Count > 0)
+        {
+            var now = later.Select(r => (byte[]?)System.IO.File.ReadAllBytes(Path.Combine(modRoot, r))).ToList();
+            var gone = BackupSet(e.Mod, e.ModName, later, now, later.Select(_ => "").ToList(), "before restoring " + e.Saved.ToString("g") + " (later files)");
+            try { WriteAll(modRoot, later, later.Select(_ => (byte[]?)null).ToList(), now); }
+            catch { DropIfUnchanged(gone, modRoot); throw; }
+        }
         return e;
     }
 

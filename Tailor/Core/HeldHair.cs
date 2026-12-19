@@ -125,6 +125,30 @@ public sealed class HeldHair
 
     float U(float y) => (_top - y) / _span;
 
+    /// <summary>0.2.80: no strand of this hair hangs down, so there's nothing to hold: short hair (ShortHeld). Told as Sort tells
+    /// it, on the hair as it was made; rig: with the held hair's bones.</summary>
+    public static bool NothingHangs(MdlFile m, HairRig rig)
+    {
+        if (On(rig) is not { } h) return false;
+        foreach (int mi in m.LodMeshes(0))
+        {
+            var me = m.Meshes[mi];
+            if (m.Element(mi, VUsage.Position) is not { } pe || me.VertexCount == 0 || me.BoneTableIndex >= m.BoneTables.Count || m.WeightSlots(mi) <= 0) continue;
+            var table = m.BoneTables[me.BoneTableIndex];
+            for (int v = 0; v < me.VertexCount; v++)
+            {
+                var p = m.ReadVec(mi, pe, v);
+                var w = new Dictionary<string, float>();
+                if (rig.ToRig != null)
+                    foreach (var (sl, x) in m.ReadWeights(mi, v))
+                        if (x > 0 && sl < table.Count) w[m.BoneNames[table[sl]]] = w.GetValueOrDefault(m.BoneNames[table[sl]]) + x / 255f;
+                if (h.U(rig.Point(new Vector3(p.X, p.Y, p.Z), w).Y) >= Hangs) return false;
+            }
+        }
+        return true;
+    }
+    const float Hangs = 1.4f;                                           // a strand that ends lower than this hangs
+
     /// <summary>0.2.22: only the front is held; the rest stays as it was made (HairSettings.HeldFrontOnly).</summary>
     public bool FrontOnly;
 
@@ -158,7 +182,7 @@ public sealed class HeldHair
         var all = new List<Piece>();
         foreach (var part in parts) all.AddRange(PiecesOf(part));
         float sheet = parts.Sum(x => x.P.Length) * 0.2f;                // one piece with this much of the hair is many strands in one
-        const float hangs = 1.4f;                                       // a strand that ends lower than this hangs
+        const float hangs = Hangs;
         foreach (var pc in all)
         {
             if (U(pc.Low) < hangs) continue;
@@ -393,6 +417,11 @@ public sealed class HeldHair
         m.BoneNames.Where(n => !HairBonePlan.Ours.IsMatch(n)).Select(HairRig.ExParts).Where(x => x != null)
             .Select(x => int.TryParse(x!.Value.num, out int n) ? n : 0).Where(n => n > 0 && n != Skel && n != BackSkel).Distinct().OrderBy(n => n).ToList();
 
+    /// <summary>0.2.67: every hairstyle skeleton a model's bones are from (the game's side and back hair's too).</summary>
+    public static List<int> AllSkels(MdlFile m) =>
+        m.BoneNames.Where(n => !HairBonePlan.Ours.IsMatch(n)).Select(HairRig.ExParts).Where(x => x != null)
+            .Select(x => int.TryParse(x!.Value.num, out int n) ? n : 0).Where(n => n > 0).Distinct().OrderBy(n => n).ToList();
+
     /// <summary>0.2.23: the hair hanging well below the head behind it rides bones of its own hairstyle skeletons (not the side hair's or
     /// the back hair's) almost fully: it already sways the way its maker meant, so Held leaves it be (Only the front). Hair still partly
     /// on the head down there (a third of Cvnty Ombre Pigtailz's tails) is stiff, and Held does it better. kao: the head bone at rest.</summary>
@@ -471,6 +500,16 @@ public sealed class HeldHair
         tune?.Invoke(doc);
         f.Skel = hairSet; f.Sklb = sklb; f.Phyb = doc.Write();
         return f;
+    }
+
+    /// <summary>0.2.66, hair mashups: the hair's own skeleton (first) with the bones and physics of the hairs its added sections
+    /// came from - one skeleton of its own for the hair set, so each added section keeps the sway it had.</summary>
+    public static HairBoneFiles Mashup(string race, int hairSet, IReadOnlyList<Source> from)
+    {
+        var (sklb, doc) = Join(from);
+        string made = "with the bones its added sections came with (" + string.Join(", ", from.Skip(1).Select(s => $"h{s.Skel:D4}")) + ")";
+        return new HairBoneFiles { Race = race, HairSet = hairSet, Skel = hairSet, Sklb = sklb, Phyb = doc.Write(), Made = made, HeldShort = made,
+                                   Bones = from.Skip(1).Sum(s => PhybDoc.Read(s.Phyb).Simulated().Count(s.Takes)) };
     }
 
     /// <summary>The files a finished hair needs, by the bones it rides.</summary>

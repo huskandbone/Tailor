@@ -23,7 +23,7 @@ using SceneObjectType = FFXIVClientStructs.FFXIV.Client.Graphics.Scene.ObjectTyp
 
 namespace Tailor;
 
-public sealed unsafe class WorldGizmo : IDisposable
+public sealed unsafe partial class WorldGizmo : IDisposable
 {
     public const int GizmoId = 0x7A11;              // the body view's is BodyView.GizmoId
     const int MaxPts = 2000, MaxDraw = 6000;        // points kept per part / dots drawn per frame
@@ -117,7 +117,7 @@ public sealed unsafe class WorldGizmo : IDisposable
         var item = s.Item!;
         // the sample follows the piece and its latest preview (an edit can change the weights)
         if (!_sampling && (!ReferenceEquals(_sampledItem, item) || !ReferenceEquals(_sampledLast, s.Last)))
-            StartSample(item, s.Original, s.Last);
+            using (_p.Cost.Time("gizmo: start sample")) StartSample(item, s.Original, s.Last);
         var smp = _sample;
         if (smp == null || !ReferenceEquals(smp.Item, item))
         {
@@ -133,10 +133,11 @@ public sealed unsafe class WorldGizmo : IDisposable
         if (!Camera(out var view, out var proj)) { Status = "Gizmo on your character: can't read the game camera."; Stop(); return; }
         var sk = PlayerSkeleton();
         if (sk == null) { Status = "Gizmo on your character: your character isn't drawn right now."; Stop(); return; }
-        Bones(sk);
+        using (_p.Cost.Time("gizmo: bones")) Bones(sk);
         var charM = CharMatrix(sk);
-        var chain = _p.Donors.Chain(item.Race, _p.Donors.CharRace);
-        if (chain == null && _p.Donors.Pbd == null) _p.Donors.LoadPbd();
+        Dictionary<string, Affine>? chain;
+        using (_p.Cost.Time("gizmo: race chain")) chain = _p.Donors.Chain(item.Race, _p.Donors.CharRace);
+        if (chain == null && _p.Donors.Pbd == null) using (_p.Cost.Time("gizmo: deform file")) _p.Donors.LoadPbd();
 
         MeshEdit e;
         if (part < 0) e = s.Edit.Whole;

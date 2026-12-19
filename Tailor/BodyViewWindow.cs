@@ -10,7 +10,7 @@ public sealed class BodyViewWindow : Window
     readonly Plugin _p;
     /// <summary>Closed along with the main window: keep it remembered as open.</summary>
     public bool Quiet;
-    bool _unfold;
+    bool _unfold = true;   // 0.2.72: also unfolded when it opens with the game (it came up folded over the main window)
 
     public BodyViewWindow(Plugin p) : base("Tailor - body view###TailorBodyView")
     {

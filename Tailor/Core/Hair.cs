@@ -45,6 +45,8 @@ public sealed class HairSettings
     /// <summary>0.2.23: how free the hair in front of your face and chest gets, against the rest (1 = the same). Short hair that
     /// moves well sways about half as much in front as behind (examples measured: 25-52% at the front's tips, 45-76% at the back's).</summary>
     public float FrontFree = 1f;
+    /// <summary>0.2.80, short hair on Held: how much its ends sway, against the short hairs it was measured on (1 = the same).</summary>
+    public float ShortSway = 1f;
     /// <summary>0.2.25: the clean-up rules on the hair's weights (HairCleanup).</summary>
     public HairClean Clean = new();
 
@@ -158,10 +160,13 @@ public sealed class HairRig
     /// <summary>0.1.25: this rig with a game hairstyle's skeleton in place of your hair's own (its bones, at rest in your shape;
     /// moves: the ones its physics moves). The body's own hair bones (j_kami, which the body physics moves) stay. Fresh weights go
     /// on these alone.</summary>
-    public HairRig WithGame(IReadOnlyList<GameHairBone> bones, int skel)
+    /// <summary>0.2.80: these bones are a short hair skeleton's and Held puts the hair on them (ShortHeld).</summary>
+    public bool ShortHeld;
+
+    public HairRig WithGame(IReadOnlyList<GameHairBone> bones, int skel, bool shortHeld = false)
     {
         var r = new HairRig { ExSet = skel.ToString("D4"), PhysicsKnown = true, PhysicsFile = $"the game's skeleton h{skel:D4}", ToRig = ToRig, KaoRest = KaoRest, KaoKnown = KaoKnown,
-                              Race = Race, HairSkel = skel, HairSkelPath = HairSkelPath, BodySim = BodySim };
+                              Race = Race, HairSkel = skel, HairSkelPath = HairSkelPath, BodySim = BodySim, ShortHeld = shortHeld };
         foreach (var (k, b) in Bones)
             if (!k.StartsWith("j_ex_h", StringComparison.Ordinal))
                 r.Bones[k] = new Bone { Name = b.Name, Parent = b.Parent, Head = b.Head, Moves = BodySim != null ? BodySim.Contains(k) : b.Moves };

@@ -342,6 +342,7 @@ public sealed class Plugin : IDalamudPlugin
         Cost.Begin();
         using (Cost.Time("windows")) _windows.Draw();
         using (Cost.Time("gizmo")) World.Draw();
+        using (Cost.Time("brush on me")) World.DrawBrush();
         Cost.End("drawing");
     }
 
@@ -392,6 +393,7 @@ public sealed class Plugin : IDalamudPlugin
         _main.Dispose();
         World.Dispose();
         Session.Dispose();
+        Physics.Close();
         View.Dispose();
         TitleFont.Dispose();
         TextFont.Dispose();

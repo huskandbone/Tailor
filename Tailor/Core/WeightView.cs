@@ -311,7 +311,7 @@ public static class WeightView
     public static byte[] Render(BodySurface body, float[]? bodyVals, PieceView? piece, ViewMode mode, ViewCam cam,
                                 int w, int h, out int[] pick, out ViewFrame frame, bool zoomToPiece = true, int ss = 2,
                                 IReadOnlyList<BodySurface>? extras = null, int selected = -1, Vector3? focus = null,
-                                IReadOnlySet<string>? swayOn = null, int others = 0, bool drawBody = true)
+                                IReadOnlySet<string>? swayOn = null, int others = 0, bool drawBody = true, IReadOnlySet<int>? locked = null)
     {
         float zoom = cam.Zoom;
         int W2 = w * ss, H2 = h * ss;
@@ -439,13 +439,22 @@ public static class WeightView
                 if (!ReferenceEquals(x, body) && !x.Empty) DrawMesh(x.P, x.Tris, _ => dimBody ? new Vector3(0.42f) : new Vector3(0.72f), 0f, -1, false);
         if (piece != null && mode != ViewMode.BodyPhysics)
         {
-            if (others == 0 || selected < 0) DrawMesh(piece.P, piece.Tris, PieceColour, 0.003f, 0, true);
+            // 0.2.35: a part picked - only it as it is; the other parts faded (1) or left out (2), so it's easy to reach.
+            // 0.2.74: locked parts (Shift-click) are always faded: not picked, so clicks go through to what's behind them
+            bool focusOnly = others != 0 && selected >= 0;
+            if (!focusOnly && (locked == null || locked.Count == 0)) DrawMesh(piece.P, piece.Tris, PieceColour, 0.003f, 0, true);
             else
             {
-                // 0.2.35: only the picked part as it is; the other parts faded (1) or left out (2), so it's easy to reach
-                var mine = piece.Tris.Where(t => piece.Where[t.a].part == selected).ToList();
-                DrawMesh(piece.P, mine, PieceColour, 0.003f, 0, true);
-                if (others == 1) DrawMesh(piece.P, piece.Tris.Where(t => piece.Where[t.a].part != selected).ToList(), PieceColour, 0.003f, 0, true, 0.25f);
+                var solid = new List<(int a, int b, int c)>(); var faded = new List<(int a, int b, int c)>();
+                foreach (var t in piece.Tris)
+                {
+                    int pt = piece.Where[t.a].part;
+                    if (locked != null && locked.Contains(pt)) faded.Add(t);
+                    else if (focusOnly && pt != selected) { if (others == 1) faded.Add(t); }
+                    else solid.Add(t);
+                }
+                DrawMesh(piece.P, solid, PieceColour, 0.003f, 0, true);
+                if (faded.Count > 0) DrawMesh(piece.P, faded, PieceColour, 0.003f, 0, true, 0.25f);
             }
         }
 

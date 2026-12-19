@@ -320,6 +320,48 @@ public sealed class PenumbraBridge
     /// <summary>Penumbra edits in the form its temporary mods take them (Core.PenumbraMeta).</summary>
     public static string Manips(IEnumerable<System.Text.Json.Nodes.JsonObject> edits) => Tailor.Core.PenumbraMeta.Encode(edits);
 
+    /// <summary>0.2.71: a second preview of Tailor's own (body physics), beside the piece preview.</summary>
+    public bool PreviewAs(string tag, int priority, Dictionary<string, string> gamePathToFile, out string error)
+    {
+        error = "";
+        try
+        {
+            StopPreviewAs(tag, priority);
+            int ec = _pi.GetIpcSubscriber<string, Dictionary<string, string>, string, int, int>("Penumbra.AddTemporaryModAll.V5")
+                        .InvokeFunc(tag, gamePathToFile, string.Empty, priority);
+            if (ec != Success) { error = "Penumbra error " + ec; return false; }
+            return true;
+        }
+        catch (Exception e) { error = e.Message; return false; }
+    }
+
+    public void StopPreviewAs(string tag, int priority)
+    {
+        try { _pi.GetIpcSubscriber<string, int, int>("Penumbra.RemoveTemporaryModAll.V5").InvokeFunc(tag, priority); } catch { }
+    }
+
+    /// <summary>0.2.71: a mod's priority in a collection (0 when unknown).</summary>
+    public int ModPriority(Guid collection, string modDir)
+    {
+        try
+        {
+            var (ec, t) = _pi.GetIpcSubscriber<Guid, string, string, bool, (int, (bool, int, Dictionary<string, List<string>>, bool)?)>("Penumbra.GetCurrentModSettings.V5")
+                             .InvokeFunc(collection, modDir, string.Empty, false);
+            return ec == Success && t != null ? t.Value.Item2 : 0;
+        }
+        catch { return 0; }
+    }
+
+    public bool SetModPriority(Guid collection, string modDir, int priority)
+    {
+        try
+        {
+            int ec = _pi.GetIpcSubscriber<Guid, string, string, int, int>("Penumbra.TrySetModPriority.V5").InvokeFunc(collection, modDir, string.Empty, priority);
+            return ec == Success || ec == 1;
+        }
+        catch { return false; }
+    }
+
     public void StopPreview()
     {
         try { _pi.GetIpcSubscriber<string, int, int>("Penumbra.RemoveTemporaryModAll.V5").InvokeFunc(Tag, Priority); } catch { }

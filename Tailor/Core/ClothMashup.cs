@@ -138,9 +138,46 @@ public static class ClothMashup
             foreach (var ((g, area), l) in byKey.OrderBy(kv => kv.Key.g).ThenBy(kv => Array.IndexOf(Order, kv.Key.area) is var i && i >= 0 ? i : 99))
             {
                 string nm = subs.Count > 1 ? $"{partName}{(char)('a' + Math.Min(g, 25))}: {area}" : $"{partName}: {area}";
-                res.Add(new AccessoryMerge.Piece(mi, mat, l.Count, Array.Empty<string>()) { Tris = l.ToArray(), Name = nm });
+                var (lo, hi) = Bounds(pos, idx, l, vc);
+                res.Add(new AccessoryMerge.Piece(mi, mat, l.Count, Array.Empty<string>()) { Tris = l.ToArray(), Name = nm, Lo = lo, Hi = hi });
             }
         }
+        // 0.2.65: where an area's name says too little (glasses: every section "head"), say where it sits and how big it is
+        // (areas that already say left or right - sleeves, feet - are left as they are)
+        var dup = res.GroupBy(r => r.Name[(r.Name.IndexOf(':') + 1)..]).Where(gr => gr.Count() > 1 && !gr.Key.EndsWith(" left") && !gr.Key.EndsWith(" right"))
+                     .SelectMany(gr => gr).ToHashSet();
+        if (dup.Count > 0 && res.Count > 0)
+        {
+            var all = (res.Select(r => r.Lo).Aggregate(Vector3.Min), res.Select(r => r.Hi).Aggregate(Vector3.Max));
+            for (int i = 0; i < res.Count; i++)
+                if (dup.Contains(res[i])) res[i] = res[i] with { Name = res[i].Name + ", " + Where(res[i].Lo, res[i].Hi, all.Item1, all.Item2) };
+        }
         return res;
+    }
+
+    static (Vector3 lo, Vector3 hi) Bounds(Vector3[] pos, ushort[] idx, List<int> tris, int vc)
+    {
+        var lo = new Vector3(float.MaxValue); var hi = new Vector3(float.MinValue);
+        foreach (int t in tris)
+            for (int k = 0; k < 3; k++) { int v = idx[3 * t + k]; if (v < vc) { lo = Vector3.Min(lo, pos[v]); hi = Vector3.Max(hi, pos[v]); } }
+        return lo.X > hi.X ? (Vector3.Zero, Vector3.Zero) : (lo, hi);
+    }
+
+    /// <summary>0.2.65: where a section sits within the whole piece, and its size, in plain words
+    /// ("across the front, 14 cm wide", "left side, lower, hangs 9 cm"). +X is the wearer's left, +Z forward.</summary>
+    public static string Where(Vector3 lo, Vector3 hi, Vector3 allLo, Vector3 allHi)
+    {
+        var c = (lo + hi) / 2; var ac = (allLo + allHi) / 2;
+        float w = (hi.X - lo.X) * 100, h = (hi.Y - lo.Y) * 100;
+        var bits = new List<string>();
+        bits.Add(lo.X < -0.01f && hi.X > 0.01f ? "across" : c.X > 0 ? "left side" : "right side");
+        float depth = Math.Max(0.01f, (allHi.Z - allLo.Z) * 0.2f), tall = Math.Max(0.01f, (allHi.Y - allLo.Y) * 0.2f);
+        if (c.Z > ac.Z + depth) bits.Add(bits[0] == "across" ? "the front" : "front");
+        else if (c.Z < ac.Z - depth) bits.Add(bits[0] == "across" ? "the back" : "back");
+        if (c.Y > ac.Y + tall) bits.Add("upper"); else if (c.Y < ac.Y - tall) bits.Add("lower");
+        string size = h > w * 1.5f ? $"hangs {h:0} cm" : $"{Math.Max(1, w):0} cm wide";
+        string where = bits[0] == "across" && bits.Count > 1 && bits[1].StartsWith("the ") ? $"across {bits[1]}" + string.Concat(bits.Skip(2).Select(b => ", " + b))
+                     : string.Join(", ", bits);
+        return $"{where}, {size}";
     }
 }

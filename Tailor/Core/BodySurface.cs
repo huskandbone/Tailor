@@ -61,6 +61,9 @@ public sealed class BodySurface
         return true;
     }
 
+    /// <summary>Named like the body's own materials: its skin, and the bits on it (nails, piercings).</summary>
+    public static bool IsBodyMaterial(string mat) => SkinMat.IsMatch(mat);
+
     /// <summary>0.2.14: skin the shape brushes and the whole piece's Puff out never move: your skin, and the body's own bits on it
     /// (nails and such). Jewellery and underwear that borrow the body's naming still move; a big mesh always counts as skin.</summary>
     public static bool StaysPut(string mat, int vertexCount)
@@ -358,6 +361,9 @@ public sealed class BodySurface
         return res;
     }
 
+    [ThreadStatic] static int[]? t_mark;
+    [ThreadStatic] static int t_gen;
+
     (float dist, Dictionary<string, float> w, Vector3 at, int tri, Vector3 bar) Find(Vector3 q, float maxDist, Func<int, bool>? accept = null, bool weights = true)
     {
         float bestSq = float.MaxValue; int bt = -1; Vector3 bp = default, bbar = default;
@@ -366,7 +372,11 @@ public sealed class BodySurface
         var clamped = Vector3.Clamp(q, _min, _max);
         float outside = (q - clamped).Length();
         int maxRing = (int)(maxDist / _cell) + 2;
-        var seen = new HashSet<int>();
+        // 0.2.65: triangles already looked at, marked in a reused array (a HashSet per lookup was most of its cost)
+        var mark = t_mark;
+        if (mark == null || mark.Length < Tris.Count) t_mark = mark = new int[Math.Max(Tris.Count, 4096)];
+        int gen = ++t_gen;
+        if (gen == int.MaxValue) { Array.Clear(mark); t_gen = gen = 1; }
         for (int r = 0; r <= maxRing; r++)
         {
             // every cell in ring r is at least (r - 1) cells away
@@ -378,14 +388,17 @@ public sealed class BodySurface
                 for (int y = cy - r; y <= cy + r; y++)
                 {
                     if (y < 0 || y >= _ny) continue;
-                    for (int z = cz - r; z <= cz + r; z++)
+                    // 0.2.65: only the ring's own cells (its shell) - inside a face of the cube only the two z ends are on it
+                    bool edge = Math.Abs(x - cx) == r || Math.Abs(y - cy) == r;
+                    int zStep = edge || r == 0 ? 1 : 2 * r;
+                    for (int z = cz - r; z <= cz + r; z += zStep)
                     {
                         if (z < 0 || z >= _nz) continue;
-                        if (Math.Max(Math.Abs(x - cx), Math.Max(Math.Abs(y - cy), Math.Abs(z - cz))) != r) continue;
                         if (!_grid.TryGetValue(Key(x, y, z), out var l)) continue;
                         foreach (int t in l)
                         {
-                            if (!seen.Add(t)) continue;
+                            if (mark[t] == gen) continue;
+                            mark[t] = gen;
                             if (accept != null && (t >= TriSrc.Count || !accept(TriSrc[t]))) continue;
                             var (a, b, c) = Tris[t];
                             var (cp, bar) = ClosestOnTri(q, P[a], P[b], P[c]);
