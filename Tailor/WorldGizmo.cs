@@ -133,10 +133,13 @@ public sealed unsafe partial class WorldGizmo : IDisposable
         using (_p.Cost.Time("gizmo: race chain")) chain = _p.Donors.Chain(item.Race, _p.Donors.CharRace);
         if (chain == null && _p.Donors.Pbd == null) using (_p.Cost.Time("gizmo: deform file")) _p.Donors.LoadPbd();
 
+        // 0.2.90: several parts ticked: one gizmo in their middle
+        var ticked = _p.Main.TickedParts; var group = ticked.All(k => k < smp.Parts.Count) ? s.Together(ticked) : null;
         MeshEdit e;
-        if (part < 0) e = s.Edit.Whole;
+        if (group != null) e = group.Edit;
+        else if (part < 0) e = s.Edit.Whole;
         else if (!s.Edit.Meshes.TryGetValue(part, out e!)) { e = new MeshEdit(); s.Edit.Meshes[part] = e; }
-        var pivot = part < 0 ? smp.WholePivot : smp.Pivots.GetValueOrDefault(part, smp.WholePivot);
+        var pivot = group != null ? group.Pivot : part < 0 ? smp.WholePivot : smp.Pivots.GetValueOrDefault(part, smp.WholePivot);
         var wholeM = part < 0 ? Matrix4x4.Identity
             : Matrix4x4.CreateTranslation(-smp.WholePivot) * GizmoMath.Compose(s.Edit.Whole.Move, s.Edit.Whole.Rotate, s.Edit.Whole.Scale, smp.WholePivot);
 
@@ -155,7 +158,7 @@ public sealed unsafe partial class WorldGizmo : IDisposable
             if (!Matrix4x4.Invert(F, out FInv)) { Stop(); return; }
             where = found ? $"follows {Follow.Friendly(bone)} ({bone})." : $"its bone ({bone}) isn't on your character - placed on the head.";
         }
-        Status = $"On your character: {(part < 0 ? "whole piece" : $"part {part + 1}")} - {where}";
+        Status = $"On your character: {(group != null ? $"parts {string.Join(", ", ticked.Select(k => k + 1))}" : part < 0 ? "whole piece" : $"part {part + 1}")} - {where}";
 
         var local = GizmoMath.Compose(e.Move, e.Rotate, e.Scale, pivot);
         var shownF = local * X * FInv;          // the gizmo, in a frame lined up with the piece's own axes
@@ -207,9 +210,11 @@ public sealed unsafe partial class WorldGizmo : IDisposable
                 var (mv, rt, sc) = GizmoMath.Decompose(shownF * F * undo, pivot);
                 if (Finite(mv) && Finite(rt) && Finite(sc))
                 {
+                    s.Moves.Before(s.Edit);
                     if (op == ImGuizmoOperation.Translate) e.Move = mv;
                     else if (op == ImGuizmoOperation.Rotate) e.Rotate = rt;
                     else e.Scale = Vector3.Clamp(sc, new Vector3(0.2f), new Vector3(5f));
+                    group?.Apply(s.Edit);
                 }
             }
 

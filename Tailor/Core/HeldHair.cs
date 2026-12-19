@@ -167,7 +167,9 @@ public sealed class HeldHair
         _bangs = null; foreach (var part in parts) part.Bangs = Array.Empty<float>();
         if (Bangs <= 0f) return;
         bool Stiff(Part part, int v) => part.Piece[v] >= 0 && part.Own[v].GetValueOrDefault(Kao) > 0.95f && ShortHeld.Off(_rig, part.Rig[v]) < BangsNone;
-        var mine = all.Where(x => x.Group == HairGroup.AsMade && !x.Split).Select(x => (x.Part, V: x.V.Where(v => Stiff(x.Part, v)).ToList())).Where(x => x.V.Count > 0).ToList();
+        // 0.2.90: a section a mashup brought with a sway of its own keeps just that, the strands of it made stiff too
+        var sways = parts.Where(q => q.Own.Any(w => w != null && w.Any(x => x.Value > 0f && MashBones.Brought.IsMatch(x.Key)))).Select(q => q.Mesh).ToHashSet();
+        var mine = all.Where(x => x.Group == HairGroup.AsMade && !x.Split && !sways.Contains(x.Part.Mesh)).Select(x => (x.Part, V: x.V.Where(v => Stiff(x.Part, v)).ToList())).Where(x => x.V.Count > 0).ToList();
         _bangs = ShortHeld.Bangs(_rig, mine.SelectMany(x => x.V.Select(v => x.Part.Rig[v])).ToList()); if (_bangs == null) return;
         foreach (var part in parts) part.Bangs = new float[part.P.Length];
         const float across = 0.01f, even = 0.012f, near = 0.03f, strand = 0.04f;
@@ -469,20 +471,22 @@ public sealed class HeldHair
         public bool Changed;
         /// <summary>0.2.89: a short hairstyle's, for the bangs.</summary>
         public bool ForBangs;
-        public bool Takes(string bone) => Skel == BackSkel ? Back.Contains(bone)
+        /// <summary>0.2.90: the bones an earlier mashup brought, from the hair's own skeleton: those alone.</summary>
+        public bool Mashed;
+        public bool Takes(string bone) => MashBones.Brought.IsMatch(bone) ? Mashed : Mashed ? false : Skel == BackSkel ? Back.Contains(bone)
             : bone.StartsWith($"j_ex_h{Skel:D4}_", StringComparison.Ordinal) && !HairBonePlan.Ours.IsMatch(bone);
-        internal string Says => Skel == HeldHair.Skel ? "the game's side hair bones" : Skel == BackSkel ? "the game's back hair bones" + (Changed ? " (keeping its shape)" : "") : ForBangs ? $"a short hairstyle's for the bangs (h{Skel:D4})" : $"bones it came with (h{Skel:D4})";
+        internal string Says => Mashed ? "the bones its sections came with" : Skel == HeldHair.Skel ? "the game's side hair bones" : Skel == BackSkel ? "the game's back hair bones" + (Changed ? " (keeping its shape)" : "") : ForBangs ? $"a short hairstyle's for the bangs (h{Skel:D4})" : $"bones it came with (h{Skel:D4})";
     }
 
     /// <summary>0.2.17: the hair skeletons a hair's own bones are from, by their names (a mashup can have several), besides the two
     /// it's held with. What the maker did with them is kept.</summary>
     public static List<int> OwnSkels(MdlFile m) =>
-        m.BoneNames.Where(n => !HairBonePlan.Ours.IsMatch(n)).Select(HairRig.ExParts).Where(x => x != null)
+        m.BoneNames.Where(n => !HairBonePlan.Ours.IsMatch(n) && !MashBones.Brought.IsMatch(n)).Select(HairRig.ExParts).Where(x => x != null)
             .Select(x => int.TryParse(x!.Value.num, out int n) ? n : 0).Where(n => n > 0 && n != Skel && n != BackSkel).Distinct().OrderBy(n => n).ToList();
 
     /// <summary>0.2.67: every hairstyle skeleton a model's bones are from (the game's side and back hair's too).</summary>
     public static List<int> AllSkels(MdlFile m) =>
-        m.BoneNames.Where(n => !HairBonePlan.Ours.IsMatch(n)).Select(HairRig.ExParts).Where(x => x != null)
+        m.BoneNames.Where(n => !HairBonePlan.Ours.IsMatch(n) && !MashBones.Brought.IsMatch(n)).Select(HairRig.ExParts).Where(x => x != null)
             .Select(x => int.TryParse(x!.Value.num, out int n) ? n : 0).Where(n => n > 0).Distinct().OrderBy(n => n).ToList();
 
     /// <summary>0.2.23: the hair hanging well below the head behind it rides bones of its own hairstyle skeletons (not the side hair's or
@@ -563,16 +567,6 @@ public sealed class HeldHair
         tune?.Invoke(doc);
         f.Skel = hairSet; f.Sklb = sklb; f.Phyb = doc.Write();
         return f;
-    }
-
-    /// <summary>0.2.66, hair mashups: the hair's own skeleton (first) with the bones and physics of the hairs its added sections
-    /// came from - one skeleton of its own for the hair set, so each added section keeps the sway it had.</summary>
-    public static HairBoneFiles Mashup(string race, int hairSet, IReadOnlyList<Source> from)
-    {
-        var (sklb, doc) = Join(from);
-        string made = "with the bones its added sections came with (" + string.Join(", ", from.Skip(1).Select(s => $"h{s.Skel:D4}")) + ")";
-        return new HairBoneFiles { Race = race, HairSet = hairSet, Skel = hairSet, Sklb = sklb, Phyb = doc.Write(), Made = made, HeldShort = made,
-                                   Bones = from.Skip(1).Sum(s => PhybDoc.Read(s.Phyb).Simulated().Count(s.Takes)) };
     }
 
     /// <summary>The files a finished hair needs, by the bones it rides.</summary>

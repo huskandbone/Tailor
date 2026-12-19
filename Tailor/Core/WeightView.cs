@@ -311,8 +311,9 @@ public static class WeightView
     public static byte[] Render(BodySurface body, float[]? bodyVals, PieceView? piece, ViewMode mode, ViewCam cam,
                                 int w, int h, out int[] pick, out ViewFrame frame, bool zoomToPiece = true, int ss = 2,
                                 IReadOnlyList<BodySurface>? extras = null, int selected = -1, Vector3? focus = null,
-                                IReadOnlySet<string>? swayOn = null, int others = 0, bool drawBody = true, IReadOnlySet<int>? locked = null)
+                                IReadOnlySet<string>? swayOn = null, int others = 0, bool drawBody = true, IReadOnlySet<int>? locked = null, IReadOnlySet<int>? ticked = null)
     {
+        bool IsPicked(int part) => part == selected || ticked?.Contains(part) == true;      // 0.2.90: several parts ticked
         float zoom = cam.Zoom;
         int W2 = w * ss, H2 = h * ss;
         var col = new float[W2 * H2 * 3];
@@ -362,7 +363,7 @@ public static class WeightView
             if (piece!.Marked is { } mk && i < mk.Length && mk[i]) return new Vector3(1f, 0.42f, 0.72f);
             var c = PieceColourOf(i);
             // 0.2.39: a part picked - in the colour views the others go grey, so it's clear which part the brushes work on
-            if (selected >= 0 && mode != ViewMode.Place && piece.Where[i].part != selected) c = Vector3.Lerp(c, new Vector3(0.5f, 0.5f, 0.55f), 0.8f);
+            if (selected >= 0 && mode != ViewMode.Place && !IsPicked(piece.Where[i].part)) c = Vector3.Lerp(c, new Vector3(0.5f, 0.5f, 0.55f), 0.8f);
             return c;
         }
         Vector3 PieceColourOf(int i)
@@ -379,7 +380,7 @@ public static class WeightView
                         return Vector3.Lerp(new Vector3(0.62f), new Vector3(1f, 0.15f, 0.1f), pr < 0.15f ? 0 : pr);
                     }
                 case ViewMode.Place:
-                    return piece!.Where[i].part == selected ? new Vector3(1f, 0.82f, 0.3f) : new Vector3(0.70f, 0.76f, 0.88f);
+                    return IsPicked(piece!.Where[i].part) ? new Vector3(1f, 0.82f, 0.3f) : new Vector3(0.70f, 0.76f, 0.88f);
                 case ViewMode.HairSway: return Heat(swayOn != null ? piece!.ShareOn(i, swayOn) : piece!.Sway[i]);   // 0.1.19: one lock's bones
                 case ViewMode.HairGroups: return GroupColour(piece!.Group?[i] ?? HairGroup.AsMade);
                 default: return new Vector3(0.62f, 0.62f, 0.68f);
@@ -450,7 +451,7 @@ public static class WeightView
                 {
                     int pt = piece.Where[t.a].part;
                     if (locked != null && locked.Contains(pt)) faded.Add(t);
-                    else if (focusOnly && pt != selected) { if (others == 1) faded.Add(t); }
+                    else if (focusOnly && !IsPicked(pt)) { if (others == 1) faded.Add(t); }
                     else solid.Add(t);
                 }
                 DrawMesh(piece.P, solid, PieceColour, 0.003f, 0, true);

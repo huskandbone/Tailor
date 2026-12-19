@@ -929,7 +929,11 @@ public static class GearEditor
         // 0.2.73: a moved part with "neighbours follow": the other parts' points near where it was come along, fading
         foreach (var (pk, pe) in s.Meshes.OrderBy(k => k.Key))
             if (pe.DragNear > 0 && (pe.Move != Vector3.Zero || pe.Rotate != Vector3.Zero || pe.Scale != Vector3.One))
-                shapeStrokes.Add(new Stroke { Kind = StrokeKind.FitOnto, Part = -1, Radius = pe.DragNear, Amount = pk, Strength = 1f, Against = Follow.Near });
+                shapeStrokes.Add(new Stroke { Kind = StrokeKind.FitOnto, Part = -1, Radius = pe.DragNear, Amount = pk, Strength = 1f, Against = Follow.Near,
+                                              Skip = Together(pk, pe) });
+        // 0.2.90: parts moved together with it have come along already
+        int[]? Together(int pk, MeshEdit pe) => s.Meshes.Where(o => o.Key != pk && (o.Value.Move != Vector3.Zero || o.Value.Rotate != Vector3.Zero || o.Value.Scale != Vector3.One)
+            && MoveTogether.SameMove(pe, pivots.GetValueOrDefault(pk, wholePivot), o.Value, pivots.GetValueOrDefault(o.Key, wholePivot))).Select(o => o.Key).ToArray() is { Length: > 0 } l ? l : null;
         var weightStrokes = s.Strokes.Where(k => k.Kind == StrokeKind.CopySkin).ToList();
         var smoothStrokes = s.Strokes.Where(k => k.Kind == StrokeKind.Smooth).ToList();
         // rigid "follows" weights per part, worked out on LOD 0 and reused for the other LODs

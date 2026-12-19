@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.90
+
+- **Hair mashups sway right:** hair you add keeps the bones and the sway it had in its own mod, also when the hair under it
+  (or the added one) already got bones from Tailor. Before, its bangs could swing in two halves. Putting Held on a mashup
+  you saved keeps it too, and Bangs sway too leaves bangs alone that already have their own sway.
+- **Undo and Redo for moving, turning and sizing:** buttons beside the gizmo and on the Edits tab, or Ctrl+Z and Ctrl+Y over
+  the body view. One step per drag.
+- **Move several parts together:** tick them under Which part, Ctrl-click them in the body view, or tick Move together in a
+  mashup. The gizmo and the sliders move, turn and size them as one.
+- **Front only** (mashups) keeps every strand that hangs in front whole. It used to cut off roots and drop locks at the sides.
+
 ## 0.2.89
 
 Everything new since 0.2.64:

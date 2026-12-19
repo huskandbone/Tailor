@@ -33,6 +33,24 @@ public sealed class Session : IDisposable
         ? "(Nothing else changed - this save just finishes the 8-bone change an older Tailor left half done.)"
         : "(Nothing else changed - this save just tidies the bone names so an item swap keeps them.)";
     public EditSettings Edit = new();
+    /// <summary>0.2.90: Undo and Redo for moving, turning and sizing (both gizmos and the sliders).</summary>
+    public readonly MoveHistory Moves = new();
+    public void UndoMove() { if (Moves.Undo(Edit)) { _together = null; Changed(); PreviewNow(); } }
+    public void RedoMove() { if (Moves.Redo(Edit)) { _together = null; Changed(); PreviewNow(); } }
+    MoveTogether? _together; MdlFile? _pivotsOf; Dictionary<int, System.Numerics.Vector3> _pivots = new(); System.Numerics.Vector3 _wholePivot;
+    /// <summary>The middles the parts and the whole piece turn and size round (the open model's).</summary>
+    public (Dictionary<int, System.Numerics.Vector3> parts, System.Numerics.Vector3 whole) Pivots()
+    {
+        if (Model != null && !ReferenceEquals(_pivotsOf, Model)) { (_pivots, _wholePivot) = GearEditor.Pivots(Model); _pivotsOf = Model; _together = null; }
+        return (_pivots, _wholePivot);
+    }
+    /// <summary>The ticked parts as one (null: fewer than two).</summary>
+    public MoveTogether? Together(IReadOnlyCollection<int> parts)
+    {
+        if (parts.Count < 2 || Model == null) return null;
+        var (pv, whole) = Pivots();
+        return _together != null && _together.Fits(Edit, parts) ? _together : _together = new MoveTogether(Edit, parts, pv, whole);
+    }
     public EditResult? Last;
     EditResult? _asOpened;
     /// <summary>0.2.20: the piece as it is now, for the body view: the edited one, or before any change the one in the file (the
@@ -153,7 +171,8 @@ public sealed class Session : IDisposable
     /// <summary>The scores are in, for the hair bones as they were last read.</summary>
     public bool GameFitsReady => GameFits != null && Rig != null && ReferenceEquals(_gameFitsRig, Rig);
     /// <summary>The rig the hair's weights are made on: yours, with the new bones when they're on.</summary>
-    public HairRig? WorkRig
+    public HairRig? WorkRig { get { var r = BoneRig; if (r != null) r.Brought = _mashNames; return r; } }
+    HairRig? BoneRig
     {
         get
         {
@@ -171,8 +190,7 @@ public sealed class Session : IDisposable
     /// <summary>0.2.15: the bones' files the last result needs (held hair: by what it rides).</summary>
     public HairBoneFiles? LastBones;
     /// <summary>The new bones' files, when they're on and ready (what the preview and Save add).</summary>
-    public HairBoneFiles? ActiveBones => !BonesOn && _mashBones != null && Rig != null ? _mashBones
-        : BoneFiles == null || Rig == null ? null
+    public HairBoneFiles? ActiveBones => BoneFiles == null || Rig == null ? null
         : BoneFiles.PhybOnly ? (!BonesOn && Bones.Tuned ? BoneFiles : null)
         : BonesOn && (BoneFiles.GameSkel > 0 ? Bones.OnGame && _gameBones != null : BonePlan != null) ? BoneFiles : null;
 
@@ -914,9 +932,12 @@ public sealed class Session : IDisposable
         _boneWant = want;
         string skPath = Est.SkeletonPath(rig.Race, gs), phPath = Est.PhysicsPath(rig.Race, gs);
         string skFile = SrcFile(skPath), phFile = SrcFile(phPath);
+        // 0.2.90: and the ones an earlier mashup brought, from the hair's own skeleton
+        int mashed = settings.Held && Model != null && Model.BoneNames.Any(MashBones.Brought.IsMatch) ? OwnHairSkel : -1;
         string backSk = Est.SkeletonPath(rig.Race, HeldHair.BackSkel), backPh = Est.PhysicsPath(rig.Race, HeldHair.BackSkel);
         string backSkFile = settings.Held ? SrcFile(backSk) : "", backPhFile = settings.Held ? SrcFile(backPh) : "";
-        var cameFiles = came.Select(n => (n, sk: Est.SkeletonPath(rig.Race, n), ph: Est.PhysicsPath(rig.Race, n))).Select(x => (x.n, x.sk, x.ph, skFile: SrcFile(x.sk), phFile: SrcFile(x.ph))).ToList();
+        var cameFiles = came.Select(n => (n, mashed: false)).Concat(mashed > 0 ? new[] { (n: mashed, mashed: true) } : Array.Empty<(int n, bool mashed)>())
+            .Select(c => (c.n, c.mashed, sk: Est.SkeletonPath(rig.Race, c.n), ph: Est.PhysicsPath(rig.Race, c.n))).Select(x => (x.n, x.mashed, x.sk, x.ph, skFile: SrcFile(x.sk), phFile: SrcFile(x.ph))).ToList();
         // the short hair skeletons it may go on, as Penumbra gives them
         var shortFiles = !settings.Held || model == null ? new Dictionary<int, (string sk, string ph)>()
             : ShortHeld.Good.Concat(HeldHair.AllSkels(model)).Append(settings.ShortSkel).Where(n => n > 0).Distinct()
@@ -945,7 +966,7 @@ public sealed class Session : IDisposable
                         try
                         {
                             if (Src(x.skFile, x.sk) is not { } sk3 || Src(x.phFile, x.ph) is not { } ph3) continue;
-                            var more = new HeldHair.Source { Skel = x.n, Sklb = sk3, Phyb = ph3 };
+                            var more = new HeldHair.Source { Skel = x.n, Sklb = sk3, Phyb = ph3, Mashed = x.mashed };
                             var theirs = HeldHair.Bones(new[] { more }, kao);
                             if (!theirs.Any(b => b.Moves)) continue;
                             HeldHair.Files(rig.Race, set, from.Append(more).ToList(), from.Append(more).SelectMany(y => HeldHair.Bones(new[] { y }, kao)).Select(b => b.Name).ToHashSet(), null);
@@ -1853,8 +1874,35 @@ public sealed class Session : IDisposable
     public void SetOwnLook(MashAdd a, bool own) { if (a.OwnLook == own) return; a.OwnLook = own; Rebuild(own ? "its own look" : "the hair's look"); }
     /// <summary>0.2.67: an added hair section on the bones it came with (its own sway) or on this hair's.</summary>
     public void SetOnBaseBones(MashAdd a, bool onBase) { if (a.OnBaseBones == onBase) return; a.OnBaseBones = onBase; Rebuild(onBase ? "on this hair's bones" : "on its own bones"); }
-    /// <summary>0.2.67: the hair's skeleton with the added sections' own bones (when no other bones are on).</summary>
-    HairBoneFiles? _mashBones;
+    /// <summary>0.2.90: the bones the added sections bring, joined onto whatever this hair is on (its own bones, or new ones).</summary>
+    MashBones? _mash;
+    HashSet<string>? _mashNames;
+
+    /// <summary>Game thread: what finishes a hair's files with the added sections' bones (that part: any thread); null when the hair's
+    /// place in the game isn't known. It gets the files the hair under them needs (null: its own skeleton).</summary>
+    Func<MashBones, HairBoneFiles?, HairBoneFiles>? MashJoin()
+    {
+        if (!IsHair || Item is not { } item) return null;
+        int set = Est.HairSetOf(item.GamePaths);
+        string race = Rig?.Race is { Length: > 0 } rr ? rr : System.Text.RegularExpressions.Regex.Match(item.GamePaths.FirstOrDefault() ?? "", @"c\d{4}").Value;
+        if (set <= 0 || Est.Names(race) == null) return null;
+        string root = Path.Combine(_p.Penumbra.ModDirectory(), item.ModDir);
+        int own = OwnHairSkel; bool worn = Wearing(item);
+        string sk = own > 0 ? Est.SkeletonPath(race, own) : "", ph = own > 0 ? Est.PhysicsPath(race, own) : "";
+        string skFile = SrcFile(sk), phFile = SrcFile(ph); var was = Was;
+        (byte[]?, byte[]?) Read(int n)
+        {
+            if (n > 0) { string a = Est.SkeletonPath(race, n), b = Est.PhysicsPath(race, n); return (_src.GetValueOrDefault(a) ?? ReadGameFile("", a), _src.GetValueOrDefault(b) ?? ReadGameFile("", b)); }
+            if (own > 0 && worn) return (Src(skFile, sk), Src(phFile, ph));
+            // a hair you aren't wearing (or whose bones aren't read yet): as its mod has it
+            var mod = was ?? HairWas.AsIs(root);
+            int k = mod.Options.HairEst(race, set) ?? (ReadGameFile("", Est.HairPath) is { } t && Est.Read(t).TryGetValue((set, int.Parse(race[1..])), out int g) ? g : 0);
+            if (k <= 0) return (null, null);
+            string s2 = Est.SkeletonPath(race, k), p2 = Est.PhysicsPath(race, k);
+            return (ReadGameFile(mod.FileFor(s2), s2), ReadGameFile(mod.FileFor(p2), p2));
+        }
+        return (mash, f) => mash.Finish(f, race, set, Read);
+    }
     /// <summary>Takes one added section out again.</summary>
     public void RemoveAdded(MashAdd a)
     {
@@ -1933,14 +1981,13 @@ public sealed class Session : IDisposable
         int ownParts = MdlFile.Read(pristine).LodMeshes(0).Count();
         var cuts = MashCuts.ToList();
         var froms = new List<AccessoryMerge.From>();
-        // 0.2.67: added hair brings the bones it came with: this hair's skeleton as Penumbra gives it (game thread)
-        var rig = Rig;
-        int hairSet = Est.HairSetOf(item.GamePaths), baseSkel = OwnHairSkel;
-        bool bring = hair && !BonesOn && rig != null && baseSkel > 0 && hairSet > 0 && adds.Any(a => a.Hair && !a.Own && !a.OnBaseBones);
-        string bSk = bring ? Est.SkeletonPath(rig!.Race, baseSkel) : "", bPh = bring ? Est.PhysicsPath(rig!.Race, baseSkel) : "";
-        string bSkFile = bring ? SrcFile(bSk) : "", bPhFile = bring ? SrcFile(bPh) : "";
-        HairBoneFiles? mashBones = null;
-        var brought = new Dictionary<MashAdd, string>();
+        // 0.2.67: added hair brings the bones it came with. 0.2.90: from the skeleton its own mod loads, under names of their own
+        bool Self(MashAdd a) => a.ModDir == item.ModDir && a.GamePath == gp && a.SrcFile.Length == 0;
+        bool Brings(MashAdd a) => hair && a.Hair && !a.Own && !a.OnBaseBones && !Self(a);
+        string rigRace = Rig?.Race ?? "";
+        var mash = new MashBones(MdlFile.Read(pristine).BoneNames);
+        var join = adds.Any(Brings) ? MashJoin() : null;
+        var brought = new Dictionary<MashAdd, (string says, bool all)>();
         var pierceLook = PierceLook(adds);
         MergeBusy = true; MergeNote = "Making it...";
         Task.Run(() =>
@@ -2007,47 +2054,37 @@ public sealed class Session : IDisposable
                     }
                     var target = MdlFile.Read(start);
                     var homes = AccessoryMerge.Homes(target, gp, p => Opts(item.ModDir).FileFor(p) != null || (Game(p) != null));
-                    r = AccessoryMerge.Merge(start, gp, froms, Get, homes);
-                    // 0.2.67: the skeletons the added hair rides, joined onto this hair's - each one it can't bring rides this hair's bones
-                    if (bring && r != null && Src(bSkFile, bSk) is { } baseSk && Src(bPhFile, bPh) is { } basePh)
-                    {
-                        var from = new List<HeldHair.Source> { new() { Skel = baseSkel, Sklb = baseSk, Phyb = basePh } };
-                        var tried = new Dictionary<string, bool>();
-                        foreach (var a in adds.Where(a => a.Hair && !a.Own && !a.OnBaseBones))
+                    if (join != null)
+                        try
                         {
-                            // its bones from this hair's own skeleton are there already
-                            var skels = HeldHair.AllSkels(a.Src);
-                            var took = skels.Where(n => n == baseSkel).Select(n => $"h{n:D4}").ToList();
-                            skels = skels.Where(n => n != baseSkel).ToList();
-                            foreach (int n in skels)
+                            // each hair's bones, for what of it goes in (a hair with several sections: one set of bones)
+                            foreach (var g in Enumerable.Range(0, froms.Count).Where(j => Brings(adds[fromAdd[j]])).GroupBy(j => (adds[fromAdd[j]].Src, adds[fromAdd[j]].ModDir)).ToList())
                             {
-                                string key = $"{a.ModDir}|{n}";
-                                if (!tried.TryGetValue(key, out bool ok))
+                                var a0 = adds[fromAdd[g.First()]]; string dir = Path.Combine(modDirAll, a0.ModDir);
+                                var rides = g.ToDictionary(j => j, j => MashBones.Rides(froms[j].Model, froms[j].Mesh, froms[j].Tris).Where(n => HairRig.ExParts(n) != null).ToHashSet(StringComparer.Ordinal));
+                                var all = rides.Values.SelectMany(x => x).ToHashSet(StringComparer.Ordinal);
+                                if (all.Count == 0) continue;
+                                string rel = a0.SrcFile.Length > 0 ? Path.GetRelativePath(dir, a0.SrcFile) : "";
+                                var names = mash.Add(all, MashBones.KitsOf(Opts(a0.ModDir), dir, rel, a0.GamePath, rigRace, all, Game));
+                                if (names.Count < all.Count) Plugin.Log.Information($"Tailor: {a0.Name}: {string.Join(", ", all.Where(n => !names.ContainsKey(n)))} aren't in any skeleton of its mod or the game's");
+                                if (names.Count == 0) continue;
+                                var model = MashBones.Renamed(a0.Src, names);
+                                foreach (int j in g)
                                 {
-                                    ok = false;
-                                    try
-                                    {
-                                        var races = new[] { rig!.Race, System.Text.RegularExpressions.Regex.Match(a.GamePath, @"c\d{4}").Value }.Where(x => x.Length > 0).Distinct();
-                                        foreach (var rc in races)
-                                        {
-                                            var (sk, _) = Get(a.ModDir, Est.SkeletonPath(rc, n));
-                                            var (ph, _) = Get(a.ModDir, Est.PhysicsPath(rc, n));
-                                            if (sk == null || ph == null) continue;
-                                            var s = new HeldHair.Source { Skel = n, Sklb = sk, Phyb = ph };
-                                            if (from.Any(x => x.Skel == n) || !PhybDoc.Read(ph).Simulated().Any(s.Takes)) break;
-                                            HeldHair.Mashup(rig.Race, hairSet, from.Append(s).ToList());      // throws if it can't join
-                                            from.Add(s); ok = true; break;
-                                        }
-                                    }
-                                    catch (Exception e) { Plugin.Log.Warning(e, $"Tailor: hair skeleton h{n:D4} from {a.ModDir} left out of the mashup"); }
-                                    tried[key] = ok;
+                                    froms[j] = froms[j] with { Model = model };
+                                    string says = string.Join(", ", rides[j].Where(names.ContainsKey).Select(n => "h" + HairRig.ExParts(n)!.Value.num).Distinct().OrderBy(x => x));
+                                    if (says.Length > 0) brought[adds[fromAdd[j]]] = (says, rides[j].All(names.ContainsKey));
                                 }
-                                if (ok || from.Any(x => x.Skel == n)) took.Add($"h{n:D4}");
                             }
-                            if (took.Count > 0 && took.Count == skels.Count + took.Count(t => t == $"h{baseSkel:D4}")) brought[a] = string.Join(", ", took);
+                            if (mash.Any) join(mash, null);      // it can be made
                         }
-                        if (from.Count > 1) mashBones = HeldHair.Mashup(rig!.Race, hairSet, from);
-                    }
+                        catch (Exception e)
+                        {
+                            Plugin.Log.Warning(e, "Tailor: the added hair's own bones couldn't be brought - it rides this hair's");
+                            mash = new MashBones(Array.Empty<string>()); brought.Clear();
+                            for (int j = 0; j < froms.Count; j++) froms[j] = froms[j] with { Model = adds[fromAdd[j]].Src };
+                        }
+                    r = AccessoryMerge.Merge(start, gp, froms, Get, homes);
                 }
             }
             catch (Exception e) { err = e.Message; Plugin.Log.Warning(e, "Tailor: couldn't make the mashup"); }
@@ -2070,19 +2107,20 @@ public sealed class Session : IDisposable
                 // 0.2.35: which part each one is now (this hair's own sections keep their own weights)
                 if (r != null) for (int j = 0; j < r.NewFrom.Count && j < r.NewMeshes.Count; j++) adds[fromAdd[r.NewFrom[j]]].Part = ownParts + j;
                 // 0.2.78: an added part was taken out: the others' settings and switches go along to their new numbers
-                if (_partsNow != null) Edit.Renumber(n => n < ownParts ? n : _partsNow.TryGetValue(n, out var a) && adds.Contains(a) ? a.Part : -1);
+                int Now(int n) => n < ownParts ? n : _partsNow!.TryGetValue(n, out var a) && adds.Contains(a) ? a.Part : -1;
+                if (_partsNow != null) { Edit.Renumber(Now); Moves.Renumber(Now); }
                 _partsNow = adds.Where(a => a.Part >= 0).ToDictionary(a => a.Part);
                 if (hair) for (int k = ownParts; k < parts; k++)
                     if (!Edit.Meshes.ContainsKey(k) && !adds.Any(a => a.Own && a.Part == k)) Edit.Meshes[k] = new MeshEdit { Source = HairSource.Moved };
                 // 0.2.67: added hair that brought its own bones keeps its own weights on them; the rest goes onto this hair's
-                _mashBones = mashBones;
+                _mash = mash.Any ? mash : null; _mashNames = _mash?.Names();
                 foreach (var a in adds.Where(a => !a.Own && a.Part >= 0))
                 {
                     // 0.2.68: strands copied from this hair itself ride its bones as they are
-                    bool self = a.ModDir == item.ModDir && a.GamePath == gp && a.SrcFile.Length == 0;
-                    a.Brings = self ? "this hair's" : brought.TryGetValue(a, out var bs) ? bs : "";
+                    bool self = Self(a), all = brought.TryGetValue(a, out var bs) && bs.all;
+                    a.Brings = self ? "this hair's" : bs.says ?? "";
                     if (hair && Edit.Meshes.TryGetValue(a.Part, out var pe) && pe.Source is HairSource.Moved or HairSource.Own or HairSource.Same)
-                        pe.Source = a.Brings.Length > 0 ? HairSource.Own : HairSource.Moved;
+                        pe.Source = self ? HairSource.Same : all ? HairSource.Own : HairSource.Moved;
                 }
                 foreach (var k in Edit.Meshes.Keys.Where(k => k >= parts).ToList()) Edit.Meshes.Remove(k);
                 foreach (var (g, b) in pierceLook) MergeFiles.TryAdd(g, b);
@@ -2103,10 +2141,11 @@ public sealed class Session : IDisposable
     public void RemoveAddedPieces()
     {
         if (_beforeMerge == null) return;
+        Moves.Clear();
         int own = MdlFile.Read(_beforeMerge).LodMeshes(0).Count();
         Original = _beforeMerge; Model = MdlFile.Read(Original); _beforeMerge = null;
         _cache.Clear();
-        MergeFiles.Clear(); MergedLabels.Clear(); _mergePreview.Clear(); _merged.Clear(); _partsNow = new(); MashOff.Clear(); _mashBones = null;
+        MergeFiles.Clear(); MergedLabels.Clear(); _mergePreview.Clear(); _merged.Clear(); _partsNow = new(); MashOff.Clear(); _mash = null; _mashNames = null;
         Edit.Renumber(n => n < own ? n : -1);
         MergeNote = "The added pieces are out again.";
         Changed();
@@ -2131,7 +2170,7 @@ public sealed class Session : IDisposable
             tuneNote = " How it moves wasn't changed in it" + (BoneNote.Length > 0 ? $" ({BoneNote.TrimEnd('.')})." : " (the movement changes couldn't be made for it).");
             Plugin.Log.Information($"Tailor: mashup saved without its movement changes: {(BoneNote.Length > 0 ? BoneNote : "no physics made")}");
         }
-        var was = Was;
+        var was = Was; var mash = _mash; var join = mash != null ? MashJoin() : null;
         if (was != null && Rig == null) { MashNote = "Your hair bones aren't read yet - Hair / Hats tab."; return; }
         string race = Rig?.Race ?? "";
         var item = Item;
@@ -2173,9 +2212,10 @@ public sealed class Session : IDisposable
                 }
                 if (newTag.Length > 0) foreach (var (f, b) in PartSwitches.Files(root, newTag, settings.Switches)) File.WriteAllBytes(Path.Combine(root, f), b);
                 // the hair bones, written into the new mod the way Save into mod writes them into the hair's own
-                if (bones != null || was != null)
+                if (bones != null || was != null || join != null)
                 {
                     var bf = bones != null ? HeldHair.Pick(bones, r.Bytes) : null;
+                    if (join != null) bf = join(mash!, bf);
                     var set = HairBoneSave.Files(root, item.RelPath, bf, out var boneNote, was, race, hairSet);
                     foreach (var (rel, b) in set)
                     {
@@ -2625,6 +2665,7 @@ public sealed class Session : IDisposable
         if (settings.RefitOn && refit == null) { Status = "Loading the body shapes for the refit..."; return; }   // Changed() again once loaded
         var rig = IsHair ? WorkRig : null;
         var bones = IsHair ? ActiveBones : null;
+        var mash = _mash; var join = mash != null ? MashJoin() : null;
         if (IsHair && (BonesOn || Bones.Tuned) && BoneBusy) { Status = "Working out the hair's bones and physics..."; _changedAt = DateTime.UtcNow; return; }
         if (!ReferenceEquals(body, _cacheBody)) { _cache.Clear(); _cacheBody = body; }
         // bones from before are in the mod: where new ones don't stand in for them, the preview shows the hair's own again
@@ -2646,6 +2687,7 @@ public sealed class Session : IDisposable
                 var r = GearEditor.Apply(bytes, settings, body, ct, _cache, donors, seams, rig, otherSkin: otherSkin, refit: refit);
                 if (ct.IsCancellationRequested) return;
                 if (bones != null) bones = HeldHair.Pick(bones, r.Bytes);
+                if (join != null) bones = join(mash!, bones);
                 string? file = null;
                 var extra = new Dictionary<string, string>();
                 var along = off && preview ? AlongOf(item, modRoot, rigRace, hairSet) : (files: new Dictionary<string, string>(), est: (int?)null);
@@ -2686,7 +2728,7 @@ public sealed class Session : IDisposable
                         string manips = bones != null && bones.NeedsEst ? PenumbraBridge.Manips(new[] { Est.Manipulation(bones.Race, bones.HairSet, bones.Skel) })
                                       : ownSkel >= 0 ? PenumbraBridge.Manips(new[] { Est.Manipulation(ownRace, hairSet, ownSkel) })
                                       : along.est is { } modSkel && bones == null ? PenumbraBridge.Manips(new[] { Est.Manipulation(rigRace, hairSet, modSkel) }) : "";
-                        if (asSaved && !off) { _p.Penumbra.StopPreview(); _p.Penumbra.RedrawPlayer(); }       // it's what the mod has
+                        if (asSaved && !off && join == null) { _p.Penumbra.StopPreview(); _p.Penumbra.RedrawPlayer(); }       // it's what the mod has
                         else if (!off && Was == null && !settings.Any && bones == null && _tuckPreview.Count == 0 && _mergePreview.Count == 0 && _beforeMerge == null) { _p.Penumbra.StopPreview(); _p.Penumbra.RedrawPlayer(); }
                         else if (_p.Penumbra.Preview(map, out var err, manips)) _p.Penumbra.RedrawPlayer();
                         else Error = "Preview failed: " + err;
@@ -2922,11 +2964,11 @@ public sealed class Session : IDisposable
         var bones = IsHair ? ActiveBones : null;
         if (IsHair && !BonesOn && Bones.Tuned && (BoneBusy || bones == null)) { Status = BoneBusy ? "Still working out the hair's physics - press Save again in a moment." : "The movement changes couldn't be made (see Hair / Hats > Movement) - set it back to as it is to save without them."; return; }
         if (IsHair && BonesOn && (BoneBusy || bones == null)) { Status = BoneBusy ? "Still working out the new hair bones - press Save again in a moment." : "The new hair bones aren't made (see the Hair / Hats tab) - untick Add hair bones to save without them."; return; }
-        var was = Was;
+        var was = Was; var mash = _mash; var join = mash != null ? MashJoin() : null;
         if (was != null && Rig == null) { Status = "Your hair bones aren't read yet - Hair / Hats tab."; return; }
         string race = Rig?.Race ?? "";
         int hairSet = IsHair ? Est.HairSetOf(item.GamePaths) : 0;
-        var keep = bones != null || was != null ? Saveable(settings) : null;
+        var keep = bones != null || was != null || join != null ? Saveable(settings) : null;
         string state = keep?.ToJson() ?? "";
         string modRoot = Path.Combine(_p.Penumbra.ModDirectory(), item.ModDir);
         var merge = MergeFiles.Count > 0 ? new Dictionary<string, byte[]>(MergeFiles, StringComparer.OrdinalIgnoreCase) : null;
@@ -2945,10 +2987,11 @@ public sealed class Session : IDisposable
                 if (r.Repaired) note = note == "saved" ? "8-bone fix" : note + ", 8-bone fix";   // shown in the Backups list
                 string boneNote = "";
                 HairWas? wasNow = null;
-                if (bones != null || was != null)
+                if (bones != null || was != null || join != null)
                 {
                     // the hair, its new skeleton and physics, and the option file that loads them - one backup set
                     if (bones != null) bones = HeldHair.Pick(bones, r.Bytes);
+                    if (join != null) bones = join(mash!, bones);
                     var set = HairBoneSave.Files(modRoot, item.RelPath, bones, out boneNote, was, race, hairSet);
                     set[item.RelPath] = r.Bytes;
                     var expectSet = new Dictionary<string, string> { [item.RelPath] = expect };

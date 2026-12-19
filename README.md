@@ -19,7 +19,7 @@ Pick a piece you're wearing (from any Penumbra mod), change it, and see it chang
 - **Piercings:** with the Neolithe body installed, put its piercings on any women's top or legs.
 
 **Any piece**
-- **Move, turn, size, puff out** the whole piece or one part of it - with numbers, or by dragging it on your character.
+- **Move, turn, size, puff out** the whole piece or one part of it, or several together - with numbers, or by dragging it on your character, with undo and redo.
 - **What it moves with:** piercings and earrings that follow your lips, brows, nose or ears.
 - **On/off switches:** give any part its own tick in Penumbra.
 

@@ -341,6 +341,7 @@ public sealed class Plugin : IDalamudPlugin
     {
         Cost.Begin();
         using (Cost.Time("windows")) _windows.Draw();
+        if (!Dalamud.Bindings.ImGui.ImGui.IsMouseDown(Dalamud.Bindings.ImGui.ImGuiMouseButton.Left) && !Dalamud.Bindings.ImGui.ImGui.IsAnyItemActive()) Session.Moves.Done();      // 0.2.90: a drag is one step to undo
         using (Cost.Time("gizmo")) World.Draw();
         using (Cost.Time("brush on me")) World.DrawBrush();
         Cost.End("drawing");

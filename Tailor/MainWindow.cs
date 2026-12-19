@@ -24,7 +24,35 @@ public sealed class MainWindow : Window
     List<WornModel> _worn = new();
     readonly WornStatus _status = new();       // per piece: YAS already? saved with Tailor?
     string _wornNote = "";
-    int _piece = -1;                         // -1 = whole item
+    int _pieceNo = -1;                       // -1 = whole item
+    int _piece { get => _pieceNo; set { _pieceNo = value; _ticks.Clear(); if (value >= 0) _ticks.Add(value); } }
+    readonly SortedSet<int> _ticks = new();
+    /// <summary>0.2.90: the parts ticked in Which part: two or more are moved, turned and sized together.</summary>
+    public IReadOnlyCollection<int> TickedParts => _ticks;
+    /// <summary>Ticks a part, or takes its tick away (the last one ticked is the one the rest of the settings show).</summary>
+    public void TickPart(int part)
+    {
+        if (part < 0) { _piece = -1; return; }
+        if (_ticks.Remove(part)) { if (_pieceNo == part) _pieceNo = _ticks.Count > 0 ? _ticks.Max : -1; }
+        else { _ticks.Add(part); _pieceNo = part; }
+    }
+    /// <summary>The mashup lists' tick: this section's part moves along with the other ticked ones.</summary>
+    void MoveTogetherTick(int part, string id)
+    {
+        ImGui.SameLine(); bool t = _ticks.Contains(part);
+        if (ImGui.Checkbox("Move together##" + id, ref t)) { TickPart(part); if (t) { _p.View.Using = BodyView.Tool.Gizmo; _p.ViewWindow.Show(); } }
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Tick several: the gizmo (and the sliders on the Edits tab) move, turn and size them as one.");
+    }
+    /// <summary>Undo and Redo for moving, turning and sizing.</summary>
+    public void MoveUndoButtons(Session s, string id)
+    {
+        bool u = s.Moves.CanUndo(s.Edit), r = s.Moves.CanRedo(s.Edit);
+        ImGui.BeginDisabled(!u); if (ImGui.SmallButton("Undo##" + id)) s.UndoMove(); ImGui.EndDisabled();
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled)) ImGui.SetTooltip("Takes back the last move, turn or size (gizmo or sliders). Ctrl+Z with the mouse on the body view.");
+        ImGui.SameLine();
+        ImGui.BeginDisabled(!r); if (ImGui.SmallButton("Redo##" + id)) s.RedoMove(); ImGui.EndDisabled();
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled)) ImGui.SetTooltip("Puts it back. Ctrl+Y with the mouse on the body view.");
+    }
     bool _uniform = true;
     /// <summary>The part picked in Which part (-1 = whole piece) - the gizmos move it.</summary>
     public int SelectedPart => _piece;
@@ -3022,6 +3050,7 @@ public sealed class MainWindow : Window
             {
                 ImGui.SameLine();
                 if (ImGui.SmallButton($"Pick it##msp{i}")) { _piece = sp; _p.View.Using = BodyView.Tool.Gizmo; _p.ViewWindow.Show(); }
+                MoveTogetherTick(sp, $"mst{i}");
             }
         }
         ImGui.EndDisabled();
@@ -3146,8 +3175,8 @@ public sealed class MainWindow : Window
                 }
             }
             if (s.MashAddedList.Any(x => !x.Own && x.Hair))
-                Theme.Wrapped("Front only: cuts off what runs back behind the ear (to that hair's own ponytail or bun) and loose bits at the side "
-                    + "of the head. Short pieces only: leaves out strands that hang past the neck.", Theme.Muted);
+                Theme.Wrapped("Front only: keeps the strands that hang in front whole, and cuts off what runs back behind the ear (to that hair's own ponytail or bun) "
+                    + "or sits beside the head. Short pieces only: leaves out strands that hang past the neck.", Theme.Muted);
             ImGui.BeginDisabled(s.MergeBusy);
             int k = 0;
             foreach (var a in s.MashAddedList.Where(x => !x.Own && !x.IsPiercing).ToList())
@@ -3187,14 +3216,20 @@ public sealed class MainWindow : Window
                     if (ImGui.Checkbox($"Keep its own colour##mxo{k}", ref ol)) s.SetOwnLook(a, ol);
                     if (ImGui.IsItemHovered()) ImGui.SetTooltip("Off: its hair wears this hair's own material, so the colour and shine match.\n" +
                                                                 "On: it keeps the colour it came with. Clips and other bits always keep theirs.");
-                    if (a.Part >= 0) { ImGui.SameLine(); if (ImGui.SmallButton($"Pick it##mxp{k}")) { _piece = a.Part; _p.View.Using = BodyView.Tool.Gizmo; _p.ViewWindow.Show(); } }
+                    if (a.Part >= 0) { ImGui.SameLine(); if (ImGui.SmallButton($"Pick it##mxp{k}")) { _piece = a.Part; _p.View.Using = BodyView.Tool.Gizmo; _p.ViewWindow.Show(); } MoveTogetherTick(a.Part, $"mxt{k}"); }
                     ImGui.SameLine();
                     if (ImGui.SmallButton($"Take out##mxr{k}")) { s.RemoveAdded(a); _piece = -1; }
                     ImGui.Unindent();
                 }
             }
             ImGui.EndDisabled();
-            Theme.Wrapped("Each added section is a part of its own: move or size it on the Edits tab.", Theme.Muted);
+            var putIn = s.MashAddedList.Where(x => !x.Own && !x.IsPiercing && x.Part >= 0).Select(x => x.Part).ToList();
+            if (putIn.Count > 1 && ImGui.SmallButton("Pick all the added ones together##mxall"))
+            {
+                _piece = -1; foreach (int pn in putIn) if (!_ticks.Contains(pn)) TickPart(pn);
+                _p.View.Using = BodyView.Tool.Gizmo; _p.ViewWindow.Show();
+            }
+            Theme.Wrapped("Each added section is a part of its own: move or size it on the Edits tab. Tick Move together on several to move them as one.", Theme.Muted);
         }
         if (s.MashAdded.Count > 0 || s.MashOff.Count > 0)
         {
@@ -3253,47 +3288,63 @@ public sealed class MainWindow : Window
         }
         ShapeFrame = ImGui.GetFrameCount();
         ImGui.SetNextItemWidth(360 * ImGuiHelpers.GlobalScale);
-        if (ImGui.BeginCombo("Which part", Name(_piece)))
+        _ticks.RemoveWhere(k => k >= lod0.Count); if (_pieceNo >= lod0.Count) _pieceNo = _ticks.Count > 0 ? _ticks.Max : -1;
+        if (ImGui.BeginCombo("Which part", _ticks.Count > 1 ? $"{_ticks.Count} parts together: {string.Join(", ", _ticks.Select(k => k + 1))}" : Name(_piece)))
         {
-            for (int k = -1; k < lod0.Count; k++)
-                if (ImGui.Selectable(Name(k), k == _piece)) _piece = k;
+            // 0.2.90: a tick per part: the ticked ones are moved together
+            if (ImGui.Selectable(Name(-1), _piece < 0)) _piece = -1;
+            for (int k = 0; k < lod0.Count; k++)
+            {
+                if (m.Meshes[lod0[k]].VertexCount == 0) continue;
+                bool t = _ticks.Contains(k);
+                if (ImGui.Checkbox($"##wpt{k}", ref t)) TickPart(k);
+                if (ImGui.IsItemHovered()) ImGui.SetTooltip("Tick several to move, turn and size them together.");
+                ImGui.SameLine();
+                if (ImGui.Selectable($"{Name(k)}##wps{k}", k == _piece)) _piece = k;
+            }
             ImGui.EndCombo();
         }
+        if (lod0.Count > 1) Dim(_ticks.Count > 1 ? "The ticked parts move, turn and size as one. Pick a name in the list to go back to one part." : "To move several together, tick them in the list (or Ctrl-click them in the body view).");
         DrawGizmoControls();
         MeshEdit e;
         if (_piece < 0) e = s.Edit.Whole;
         else if (!s.Edit.Meshes.TryGetValue(_piece, out e!)) { e = new MeshEdit(); s.Edit.Meshes[_piece] = e; }
+        var asWas = _ticks.Count > 1 ? e.Clone() : null;
         // 0.2.51: weights first, where they're easy to find
         ImGui.Spacing();
-        Theme.Section(Ico.Jelly, (_piece < 0 ? "Weights: what the whole piece moves with" : $"Weights: what part {_piece + 1} moves with"));
+        Theme.Section(Ico.Jelly, (_piece < 0 ? "Weights: what the whole piece moves with" : _ticks.Count > 1 ? "Weights: what the ticked parts move with" : $"Weights: what part {_piece + 1} moves with"));
         DrawFollows(s, e);
         ImGui.Spacing();
         Theme.Section(Ico.Move, "Move, turn, size");
 
         bool changed = false;
-        var mv = e.Move * 100f;
+        // 0.2.90: several ticked: what they've been moved together since they were ticked
+        var group = s.Together(_ticks); var g = group?.Edit ?? e; bool went = false;
+        if (group != null) Dim("The parts together, since you ticked them - round the middle of them all.");
+        var mv = g.Move * 100f;
         ImGui.SetNextItemWidth(300 * ImGuiHelpers.GlobalScale);
-        if (ImGui.DragFloat3("Move (cm)  left / up / forward", ref mv, 0.02f, -20, 20, "%.2f")) { e.Move = mv / 100f; changed = true; }
-        var rt = e.Rotate;
+        if (ImGui.DragFloat3("Move (cm)  left / up / forward", ref mv, 0.02f, -20, 20, "%.2f")) { s.Moves.Before(s.Edit); g.Move = mv / 100f; went = true; }
+        var rt = g.Rotate;
         ImGui.SetNextItemWidth(300 * ImGuiHelpers.GlobalScale);
-        if (ImGui.DragFloat3("Turn (degrees)  tip / turn / tilt", ref rt, 0.1f, -90, 90, "%.1f")) { e.Rotate = rt; changed = true; }
+        if (ImGui.DragFloat3("Turn (degrees)  tip / turn / tilt", ref rt, 0.1f, -90, 90, "%.1f")) { s.Moves.Before(s.Edit); g.Rotate = rt; went = true; }
         if (ImGui.IsItemHovered()) ImGui.SetTooltip("Tip = nod forward / back, turn = face left / right, tilt = lean to one side.\nAround the middle of the part (or the whole piece). Ctrl+click a box to type a number.");
         Theme.Check("Same scale on all sides", ref _uniform);
-        var sc = e.Scale * 100f;
+        var sc = g.Scale * 100f;
         ImGui.SetNextItemWidth(300 * ImGuiHelpers.GlobalScale);
         if (_uniform)
         {
             float u = sc.X;
-            if (ImGui.DragFloat("Size (%)", ref u, 0.1f, 50, 200, "%.1f")) { e.Scale = new Vector3(u / 100f); changed = true; }
+            if (ImGui.DragFloat("Size (%)", ref u, 0.1f, 50, 200, "%.1f")) { s.Moves.Before(s.Edit); g.Scale = new Vector3(u / 100f); went = true; }
         }
-        else if (ImGui.DragFloat3("Size (%)  wide / tall / deep", ref sc, 0.1f, 50, 200, "%.1f")) { e.Scale = sc / 100f; changed = true; }
+        else if (ImGui.DragFloat3("Size (%)  wide / tall / deep", ref sc, 0.1f, 50, 200, "%.1f")) { s.Moves.Before(s.Edit); g.Scale = sc / 100f; went = true; }
+        if (went) { group?.Apply(s.Edit); changed = true; }
         if (_piece >= 0)
         {
             // 0.2.74: an on/off switch for this part in Penumbra (saved with the piece)
             bool sw = s.Edit.Switches.ContainsKey(_piece);
             if (Theme.Check($"On/off switch in Penumbra##psw{_piece}", ref sw))
             {
-                if (sw) s.Edit.Switches[_piece] = $"Part {_piece + 1}"; else s.Edit.Switches.Remove(_piece);
+                foreach (int k in _ticks) if (sw) s.Edit.Switches.TryAdd(k, $"Part {k + 1}"); else s.Edit.Switches.Remove(k);
                 changed = true;
             }
             if (ImGui.IsItemHovered()) ImGui.SetTooltip("Save puts a tick for this part in the mod's \"Show parts (Tailor)\" list in Penumbra (ticked to start with):\n" +
@@ -3348,13 +3399,30 @@ public sealed class MainWindow : Window
             if (!s.Edit.Yas.Enabled && !s.Edit.RemoveYas) { ImGui.SameLine(); ImGui.TextDisabled("(needs Add YAS jiggle, on the Jiggle tab)"); }
         }
         ImGui.Spacing();
-        if (Theme.SoftButton(Ico.Undo, "Reset this part"))
+        if (asWas != null) changed |= SameForTicked(s, asWas, e);
+        if (Theme.SoftButton(Ico.Undo, _ticks.Count > 1 ? "Reset these parts" : "Reset this part"))
         {
-            s.KeepCopy($"before Reset part {(_piece < 0 ? "(whole piece)" : (_piece + 1).ToString())}");
-            if (_piece < 0) s.Edit.Whole = new MeshEdit(); else s.Edit.Meshes[_piece] = new MeshEdit();
+            s.Moves.Before(s.Edit); s.Moves.Done();
+            s.KeepCopy($"before Reset part {(_piece < 0 ? "(whole piece)" : string.Join(", ", _ticks.Select(k => k + 1)))}");
+            if (_piece < 0) s.Edit.Whole = new MeshEdit(); else foreach (int k in _ticks) s.Edit.Meshes[k] = new MeshEdit();
             changed = true;
         }
         if (changed) s.Changed();
+    }
+
+    /// <summary>0.2.90: a setting changed while several parts are ticked goes on all of them (the moves are shared already).</summary>
+    bool SameForTicked(Session s, MeshEdit was, MeshEdit now)
+    {
+        bool any = false;
+        foreach (int k in _ticks.Where(k => k != _piece))
+        {
+            if (!s.Edit.Meshes.TryGetValue(k, out var o)) o = s.Edit.Meshes[k] = new MeshEdit();
+            void Copy<T>(T a, T b, Action<T> put) { if (!EqualityComparer<T>.Default.Equals(a, b)) { put(b); any = true; } }
+            Copy(was.Inflate, now.Inflate, v => o.Inflate = v); Copy(was.DragNear, now.DragNear, v => o.DragNear = v); Copy(was.Reweight, now.Reweight, v => o.Reweight = v);
+            Copy(was.NoYas, now.NoYas, v => o.NoYas = v); Copy(was.Jiggle, now.Jiggle, v => o.Jiggle = v); Copy(was.Fit, now.Fit, v => o.Fit = v);
+            Copy(was.Follow, now.Follow, v => { if (Follow.PartOf(v) != k) o.Follow = v; }); Copy(was.FollowBends, now.FollowBends, v => o.FollowBends = v); Copy(was.FollowNear, now.FollowNear, v => o.FollowNear = v);
+        }
+        return any;
     }
 
     void DrawFollows(Session s, MeshEdit e)
@@ -3737,6 +3805,7 @@ public sealed class MainWindow : Window
             ImGui.SameLine();
             if (ImGui.RadioButton(label + "##wgo", _p.View.Op == op)) { _p.View.Op = op; _p.View.Using = BodyView.Tool.Gizmo; }
         }
+        ImGui.SameLine(); MoveUndoButtons(_p.Session, "wgu");
         ImGui.SameLine();
         bool on = _p.Config.WorldGizmo;
         if (Theme.Check("On my character##wg", ref on)) { _p.Config.WorldGizmo = on; _p.SaveConfig(); }

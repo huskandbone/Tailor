@@ -120,9 +120,12 @@ public sealed class HairRig
     /// <summary>0.1.25: the bones your body's own physics moves (j_kami...), null unknown.</summary>
     public IReadOnlySet<string>? BodySim;
 
+    /// <summary>0.2.90: the bones a mashup's added hair brings along: hair on them stays on them (MashBones).</summary>
+    public IReadOnlySet<string>? Brought;
+
     public static bool IsSway(string n) => n.StartsWith("j_kami", StringComparison.Ordinal) || n.StartsWith("j_ex_h", StringComparison.Ordinal);
     /// <summary>A hair bone that's on you and moves (physics not read: every hair bone on you).</summary>
-    public bool Moves(string n) => IsSway(n) && Bones.TryGetValue(n, out var b) && (b.Moves || !PhysicsKnown);
+    public bool Moves(string n) => Brought?.Contains(n) == true || IsSway(n) && Bones.TryGetValue(n, out var b) && (b.Moves || !PhysicsKnown);
     public List<Bone> Moving() => Added.Count > 0
         ? Added.Where(Bones.ContainsKey).Select(n => Bones[n]).ToList()
         : Bones.Values.Where(b => IsSway(b.Name) && (b.Moves || !PhysicsKnown)).OrderBy(b => b.Name, StringComparer.Ordinal).ToList();
@@ -752,6 +755,7 @@ public static class Hair
     /// ke_l / ke_r bangs, ke_f front (side from x: + is your left).</summary>
     public static string? VanillaFor(string rest, float x)
     {
+        rest = Regex.Replace(rest, @"^m\d+_", "");      // 0.2.90: one a mashup brought (MashBones)
         var r = rest.StartsWith("ke_", StringComparison.Ordinal) ? rest.Substring(3) : rest;
         var tok = r.Split('_')[0];
         return tok switch
@@ -771,7 +775,7 @@ public static class Hair
         Dictionary<string, float>? res = null;
         foreach (var (b, x) in w)
         {
-            if (rig.All.Contains(b)) continue;
+            if (rig.All.Contains(b) || rig.Brought?.Contains(b) == true) continue;
             string to = "j_kao";
             var ex = HairRig.ExParts(b);
             if (ex != null && rig.ExSet.Length > 0 && rig.All.Contains($"j_ex_h{rig.ExSet}_{ex.Value.rest}")) to = $"j_ex_h{rig.ExSet}_{ex.Value.rest}";

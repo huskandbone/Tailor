@@ -44,7 +44,8 @@ public sealed class BodyViewWindow : Window
     public override void Draw()
     {
         if (_p.Session.PickNext >= 0) { _p.Main.PickPart(_p.Session.PickNext); _p.Session.PickNext = -1; }
-        _p.View.Draw(part => _p.Main.PickPart(part), _p.Main.SelectedPart);
+        // 0.2.90: Ctrl-click a part: it's moved along with the ones picked
+        _p.View.Draw(part => { if (ImGui.GetIO().KeyCtrl) _p.Main.TickPart(part); else _p.Main.PickPart(part); }, _p.Main.SelectedPart);
     }
 
     public override void OnClose()

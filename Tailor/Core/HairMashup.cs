@@ -104,9 +104,10 @@ public static class HairMashup
     }
 
     /// <summary>0.2.33, trims for a section added from another hair (bangs from one hair on another, 2026-12-16):
-    /// front only = what runs back behind the ear (to its own ponytail or bun) is cut off, and loose bits out at the side of
-    /// the head go; short only = only pieces that end above the neck (no long strands hanging in front of the chest).
+    /// front only = strands that run back behind the ear (to its own ponytail or bun) are cut off there, and
+    /// strands beside the head or behind it go; strands that hang in front stay whole; short only = only pieces that end above the neck (no long strands hanging in front of the chest).
     /// Measured from that hair's own head. Returns the triangles kept.</summary>
+    const float OnTop = 0.05f, PastEar = 0f, FrontLine = 0.03f;     // from the head's middle: above it's the top of the head; behind the ear; in front
     public static int[] Trim(MdlFile src, int mesh, int[] tris, bool frontOnly, bool shortOnly, Vector3? head = null, bool noScalp = false, bool templesOnly = false)
     {
         if (!frontOnly && !shortOnly && !noScalp && !templesOnly) return tris;
@@ -119,8 +120,6 @@ public static class HairMashup
         for (int v = 0; v < n; v++) { var q = src.ReadVec(mesh, pe, v); p[v] = new Vector3(q.X, q.Y, q.Z); }
         bool Ok(int t) => 3 * t + 2 < idx.Length && idx[3 * t] < n && idx[3 * t + 1] < n && idx[3 * t + 2] < n;
         var keep = tris.Where(Ok).ToList();
-        float behind = kao.Z + 0.03f;
-        if (frontOnly) keep = keep.Where(t => p[idx[3 * t]].Z >= behind && p[idx[3 * t + 1]].Z >= behind && p[idx[3 * t + 2]].Z >= behind).ToList();
         // the loose pieces that are left (welded as Sections does)
         var parent = Enumerable.Range(0, n).ToArray();
         int Find(int x) { while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x]; } return x; }
@@ -131,13 +130,31 @@ public static class HairMashup
             var key = ((int)MathF.Round(p[v].X * 2e4f), (int)MathF.Round(p[v].Y * 2e4f), (int)MathF.Round(p[v].Z * 2e4f));
             if (spot.TryGetValue(key, out int o)) Join(v, o); else spot[key] = v;
         }
-        foreach (int t in keep) { Join(idx[3 * t], idx[3 * t + 1]); Join(idx[3 * t + 1], idx[3 * t + 2]); }
+        void JoinAll() { foreach (int t in keep) { Join(idx[3 * t], idx[3 * t + 1]); Join(idx[3 * t + 1], idx[3 * t + 2]); } }
+        if (frontOnly)
+        {
+            // 0.2.90: only a strand that runs back past the ear is cut. One that hangs in front stays whole, with its root up on the
+            // head: cut at the line it lost that, and locks out at the side went altogether
+            var alone = (int[])parent.Clone(); JoinAll(); var off = new HashSet<int>();
+            bool Ahead(int i) => p[idx[i]].Z >= kao.Z + FrontLine;
+            foreach (var g in keep.GroupBy(t => Find(idx[3 * t])))
+            {
+                var vs = g.SelectMany(t => new[] { idx[3 * t], idx[3 * t + 1], idx[3 * t + 2] }).Distinct().Select(v => p[v] - kao).ToList();
+                var under = vs.Where(v => v.Y < OnTop).ToList(); var by = under.Count > 0 ? under : vs;
+                if (by.Count(v => v.Z >= FrontLine) * 2 < by.Count) { off.UnionWith(g); continue; }        // beside the head or behind it: not the front
+                if (by.Min(v => v.Z) >= PastEar) continue;                              // hangs in front: whole
+                var ahead = g.Where(t => Ahead(3 * t) && Ahead(3 * t + 1) && Ahead(3 * t + 2)).ToList();
+                if (ahead.Count * 2 < g.Count()) off.UnionWith(g); else off.UnionWith(g.Except(ahead));      // no scraps
+            }
+            Array.Copy(alone, parent, n);
+            if (off.Count < keep.Count) keep = keep.Where(t => !off.Contains(t)).ToList();     // nothing of it in front: left as it is, not gone
+        }
+        JoinAll();
         float lowest = kao.Y - 0.21f;     // about the base of the neck
         var drop = new HashSet<int>();
         foreach (var g in keep.GroupBy(t => Find(idx[3 * t])))
         {
             var vs = g.SelectMany(t => new[] { idx[3 * t], idx[3 * t + 1], idx[3 * t + 2] }).Distinct().Select(v => p[v]).ToList();
-            if (frontOnly && MathF.Abs(vs.Average(v => v.X)) > 0.06f) drop.Add(g.Key);
             if (shortOnly && vs.Min(v => v.Y) < lowest) drop.Add(g.Key);
             // 0.2.35: its scalp - pieces lying over the top of the head, running from behind the hairline forward (the fringe
             // itself hangs in front of the forehead, only a few cm deep)

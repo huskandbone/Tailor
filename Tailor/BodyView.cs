@@ -51,7 +51,7 @@ public sealed class BodyView : IDisposable
     /// <summary>0.2.37, Cut away: the whole loose strand under the mouse (else only what's inside the brush).</summary>
     public bool CutWhole = true;
     Dictionary<int, HashSet<int>>? _markSnap;
-    HashSet<int>? _lockSnap;
+    HashSet<int>? _lockSnap, _tickSnap;
     /// <summary>0.2.38, Select: the whole strand under the mouse (else what's inside the brush).</summary>
     public bool SelectWhole = true;
     /// <summary>0.2.35: the parts that aren't picked: 0 shown, 1 faded, 2 hidden (easier to reach the picked one).</summary>
@@ -104,7 +104,6 @@ public sealed class BodyView : IDisposable
     BodySurface? _skinBody;
 
     // the open piece's pivots (centres of its parts in the original file)
-    WornModel? _pivFor;
     Dictionary<int, Vector3> _pivots = new();
     Vector3 _wholePivot;
 
@@ -344,7 +343,8 @@ public sealed class BodyView : IDisposable
         {
             if (selected >= 0)
             {
-                Theme.Wrapped($"Working on part {selected + 1}{PartLabel(s, selected)} - " +
+                var tk = _p.Main.TickedParts;
+                Theme.Wrapped((tk.Count > 1 ? $"Moving parts {string.Join(", ", tk.Select(x => x + 1))} together - " : $"Working on part {selected + 1}{PartLabel(s, selected)} - ") +
                               (mode == ViewMode.Place ? "yellow" : "in colour, the others grey") + ".", Theme.Gold);
                 ImGui.SetNextItemWidth(150f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale);
                 string[] oth = { "Others shown", "Others faded", "Others hidden" };
@@ -352,7 +352,7 @@ public sealed class BodyView : IDisposable
                 if (ImGui.IsItemHovered()) ImGui.SetTooltip("The parts you haven't picked: shown, faded, or hidden - so the picked part is easy to see and brush.");
                 ImGui.SameLine(); if (ImGui.SmallButton("Whole piece##vwp")) _p.Main.PickPart(-1);
             }
-            else ImGui.TextDisabled("Working on the whole piece. Click a part to work on just it.");
+            else ImGui.TextDisabled("Working on the whole piece. Click a part to work on just it (Ctrl-click more to move them together).");
         }
         ImGui.SameLine();
         ImGui.TextDisabled("(?)");
@@ -387,7 +387,8 @@ public sealed class BodyView : IDisposable
         var lk = LockedOf(s);
         _lockSnap = lk.Count == 0 ? null : new HashSet<int>(lk);
         string focusKey = (focus == null ? "" : string.Join(",", focus)) + "|o" + (sel >= 0 ? Others : 0) + "|s" + s.SelectVersion
-                          + "|l" + string.Join(",", lk.OrderBy(x => x));
+                          + "|l" + string.Join(",", lk.OrderBy(x => x)) + "|t" + string.Join(",", _p.Main.TickedParts);
+        _tickSnap = _p.Main.TickedParts.Count > 1 ? new HashSet<int>(_p.Main.TickedParts) : null;
         _markSnap = s.SelectedPoints.Count == 0 ? null : s.SelectedPoints.ToDictionary(k => k.Key, k => k.Value.ToHashSet());
         var key = (body, phys, mode, cam, Area, FitPiece, (ShowHair, ShowBody, ShowFace, ShowClothes), sel, _p.Donors.Version, charSpace,
                    mode == ViewMode.BodyPhysics ? null : s.Shown, (W, H, ss), focusKey + (mode == ViewMode.HairGroups && PullApart ? "|apart" : ""));
@@ -412,6 +413,14 @@ public sealed class BodyView : IDisposable
                 if (lockTool && (Using == Tool.Bones || s.Placing)) boneBusy = BoneTool(min, over, id);
                 else if (!physicsOnly && mode != ViewMode.BodyPhysics && GizmoOn && Using == Tool.Gizmo && havePiece)
                     gizmoBusy = Gizmo(min, selected, charSpace);
+                if (over && Using == Tool.Gizmo && !ImGui.GetIO().WantTextInput)
+                {
+                    // 0.2.90: Ctrl+Z / Ctrl+Y for the gizmo, with the mouse on the picture (as with the brushes)
+                    if (!ImGui.IsWindowFocused(ImGuiFocusedFlags.RootAndChildWindows) && !ImGui.IsAnyItemActive()) ImGui.SetWindowFocus();
+                    var io = ImGui.GetIO();
+                    if (io.KeyCtrl && (ImGui.IsKeyPressed(ImGuiKey.Y) || (io.KeyShift && ImGui.IsKeyPressed(ImGuiKey.Z)))) s.RedoMove();
+                    else if (io.KeyCtrl && ImGui.IsKeyPressed(ImGuiKey.Z)) s.UndoMove();
+                }
                 if (brushing) Brush(min, over, selected, charSpace);
                 else if (over && !gizmoBusy && !boneBusy) Hover(body, mode, onPart, min);
             }
@@ -725,6 +734,7 @@ public sealed class BodyView : IDisposable
                 ImGui.SameLine();
                 if (ImGui.RadioButton(label + "##vgo", Op == op)) Op = op;
             }
+        if (Using == Tool.Gizmo) { ImGui.SameLine(); _p.Main.MoveUndoButtons(s, "vgu"); }
         int k = 0;
         foreach (var (t, label, tip) in BrushesFor(s, hair).SelectMany(x => x.brushes))
         {
@@ -1295,15 +1305,14 @@ public sealed class BodyView : IDisposable
     {
         var s = _p.Session;
         if (s.Item == null || s.Model == null || _frame == null) return false;
-        if (!ReferenceEquals(_pivFor, s.Item))
-        {
-            var (pv, whole) = GearEditor.Pivots(s.Model);
-            _pivots = pv; _wholePivot = whole; _pivFor = s.Item;
-        }
+        (_pivots, _wholePivot) = s.Pivots();
+        // 0.2.90: several parts ticked: the gizmo sits in their middle and moves them as one
+        var group = s.Together(_p.Main.TickedParts);
         MeshEdit e;
-        if (selected < 0) e = s.Edit.Whole;
+        if (group != null) e = group.Edit;
+        else if (selected < 0) e = s.Edit.Whole;
         else if (!s.Edit.Meshes.TryGetValue(selected, out e!)) { e = new MeshEdit(); s.Edit.Meshes[selected] = e; }
-        var pivot = selected < 0 ? _wholePivot : _pivots.GetValueOrDefault(selected, _wholePivot);
+        var pivot = group != null ? group.Pivot : selected < 0 ? _wholePivot : _pivots.GetValueOrDefault(selected, _wholePivot);
         var local = GizmoMath.Compose(e.Move, e.Rotate, e.Scale, pivot);
         // a part rides the whole piece's edit; both are shown bent into your character's shape
         var wholeM = selected < 0 ? Matrix4x4.Identity
@@ -1326,9 +1335,11 @@ public sealed class BodyView : IDisposable
             if (Matrix4x4.Invert(wholeM * bendM, out var undo))
             {
                 var (mv, rt, sc) = GizmoMath.Decompose(shown * undo, pivot);
+                s.Moves.Before(s.Edit);
                 if (Op == ImGuizmoOperation.Translate) e.Move = mv;
                 else if (Op == ImGuizmoOperation.Rotate) e.Rotate = rt;
                 else e.Scale = Vector3.Clamp(sc, new Vector3(0.2f), new Vector3(5f));
+                group?.Apply(s.Edit);
                 s.Changed();
             }
         }
@@ -1417,7 +1428,7 @@ public sealed class BodyView : IDisposable
                         piece.Marked = mk;
                     }
                 }
-                var img = WeightView.Render(shownBody, vals, piece, mode, cam, w, h, out var pick, out var frame, zoom, ss, extras, selected, swayOn: focus, others: Others, drawBody: drawBody, locked: _lockSnap);
+                var img = WeightView.Render(shownBody, vals, piece, mode, cam, w, h, out var pick, out var frame, zoom, ss, extras, selected, swayOn: focus, others: Others, drawBody: drawBody, locked: _lockSnap, ticked: _tickSnap);
                 _p.Framework.RunOnFrameworkThread(() =>
                 {
                     var old = _tex;

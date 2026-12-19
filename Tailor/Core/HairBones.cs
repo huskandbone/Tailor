@@ -827,6 +827,7 @@ public sealed class HairBoneFiles
     public List<string> Notes = new();
     public string Made = "";                       // what it was built from
     public int Bones;                              // new bones
+    public HairBoneFiles Copy() => (HairBoneFiles)MemberwiseClone();
     public string BoneNoteShort => HeldShort.Length > 0 ? HeldShort : EstOnly ? $"on the game's hair skeleton h{Skel:D4} ({Bones} moving bones)"
                                  : PhybOnly ? $"its physics changed (skeleton h{Skel:D4})"
                                  : GameSkel > 0 ? $"on its own copy of the game's hair skeleton h{GameSkel:D4}, its movement changed"
@@ -1113,11 +1114,13 @@ public static class HairBoneBuilder
                 var bones = HkSkeleton.Bones(hk);
                 int kao = bones.FindIndex(b => b.Name == "j_kao");
                 if (kao < 0) throw new InvalidDataException("its skeleton has no head bone");
-                // bones Tailor added before go (they come last), then the new ones
-                int keep = bones.Count;
-                while (keep > 0 && HairBonePlan.Ours.IsMatch(bones[keep - 1].Name)) keep--;
-                if (bones.Take(keep).Any(b => HairBonePlan.Ours.IsMatch(b.Name))) throw new InvalidDataException("its own bones come after the ones Tailor added");
-                bones = bones.Take(keep).ToList();
+                // bones Tailor added before go, then the new ones (0.2.90: a mashup's brought bones can come after them, and stay)
+                var now = new int[bones.Count]; int keep = 0;
+                for (int i = 0; i < bones.Count; i++) now[i] = HairBonePlan.Ours.IsMatch(bones[i].Name) ? -1 : keep++;
+                for (int i = 0; i < bones.Count; i++)
+                    if (now[i] >= 0 && bones[i].Parent >= 0 && (bones[i].Parent = now[bones[i].Parent]) < 0) throw new InvalidDataException("its own bones hang on the ones Tailor added");
+                bones = bones.Where((_, i) => now[i] >= 0).ToList();
+                kao = now[kao];
                 var index = new Dictionary<string, int>(StringComparer.Ordinal);
                 for (int i = 0; i < bones.Count; i++) index.TryAdd(bones[i].Name, i);
                 foreach (var (name, parent, _) in frames)
@@ -1127,7 +1130,7 @@ public static class HairBoneBuilder
                     bones.Add(Bone(name, pi, LocalOf(name, parent)));
                     index[name] = bones.Count - 1;
                 }
-                sk.Layers.ForEach(l => l.Bones.RemoveAll(b => b >= keep));
+                foreach (var l in sk.Layers) { var left = l.Bones.Where(b => b < now.Length && now[b] >= 0).Select(b => (short)now[b]).ToList(); l.Bones.Clear(); l.Bones.AddRange(left); }
                 sk.Havok = HkSkeleton.Rewrite(hk, bones);
                 res.Sklb = sk.Write();
                 res.Skel = t.OwnSkel;
