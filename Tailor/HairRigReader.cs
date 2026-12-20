@@ -20,12 +20,11 @@ namespace Tailor;
 
 public static unsafe class HairRigReader
 {
-    static readonly Regex HairSkel = new(@"(c\d{4})/skeleton/hair/(h\d{4})/skl_c\d{4}h\d{4}\.sklb", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     static readonly Regex BaseSkel = new(@"chara/human/(c\d{4})/skeleton/base/", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     /// <summary>Game thread. The rig (null if your character isn't drawn), what was found, and the hair skeletons' game
     /// paths (chara/human/c0801/skeleton/hair/h0123/skl_c0801h0123.sklb) - their physics files sit beside them.</summary>
-    public static HairRig? Read(out string note, out List<string> hairSkeletons)
+    public static HairRig? Read(out string note, out List<string> hairSkeletons, Func<string, List<string>?>? gamesOf = null)
     {
         note = "";
         hairSkeletons = new List<string>();
@@ -43,12 +42,11 @@ public static unsafe class HairRigReader
             if (ps.SkeletonResourceHandle != null)
             {
                 var file = Utf8(ps.SkeletonResourceHandle->FileName.AsSpan()).Replace('\\', '/');
-                var m = HairSkel.Match(file);
-                if (m.Success)
+                if (Est.SkeletonOf(file, gamesOf?.Invoke(file)) is { } hair)
                 {
-                    string gp = $"chara/human/{m.Groups[1].Value.ToLowerInvariant()}/skeleton/hair/{m.Groups[2].Value.ToLowerInvariant()}/skl_{m.Groups[1].Value.ToLowerInvariant()}{m.Groups[2].Value.ToLowerInvariant()}.sklb";
+                    string gp = Est.SkeletonPath(hair.race, hair.skel);
                     if (!hairSkeletons.Contains(gp)) hairSkeletons.Add(gp);
-                    if (rig.HairSkel < 0 && int.TryParse(m.Groups[2].Value.Substring(1), out int hn)) { rig.HairSkel = hn; rig.HairSkelPath = gp; }
+                    if (rig.HairSkel < 0) { rig.HairSkel = hair.skel; rig.HairSkelPath = gp; }
                 }
                 if (p == 0 && BaseSkel.Match(file) is { Success: true } bm) rig.Race = bm.Groups[1].Value.ToLowerInvariant();
             }

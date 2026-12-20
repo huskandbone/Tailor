@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.91
+
+- **Save into mod works on every hair again:** with Keep off my body or a movement change on, a hair whose bones Tailor couldn't
+  find wasn't saved at all. Your edits now always go in, and it tells you if the movement couldn't be changed.
+- **Hair that got its bones from an earlier Tailor save is recognised,** so its movement can be changed, and Held on a saved
+  mashup keeps the added hair's sway.
+- When a save can't be done yet, it says so in red.
+- **Your outfit keeps up by itself:** pieces you just put on, swapped onto another item or turned on in Penumbra show up without
+  pressing Refresh.
+
 ## 0.2.90
 
 - **Hair mashups sway right:** hair you add keeps the bones and the sway it had in its own mod, also when the hair under it

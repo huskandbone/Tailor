@@ -91,6 +91,7 @@ public sealed class Plugin : IDalamudPlugin
         World = new WorldGizmo(this);
         TitleFont = Art.TitleFont(PI.UiBuilder.FontAtlas);
         TextFont = Art.TextFont(PI.UiBuilder.FontAtlas);
+        Changes = new PenumbraChanges(PI, () => Session.Item != null);
         _main = new MainWindow(this);
         _windows.AddWindow(_main);
         ViewWindow = new BodyViewWindow(this) { IsOpen = Config.ShowBodyView };
@@ -163,6 +164,8 @@ public sealed class Plugin : IDalamudPlugin
     /// <summary>0.2.2: what the character has on (read each second on the game's thread); OutfitVersion goes up when it changes.</summary>
     public Outfit? Outfit;
     public int OutfitVersion;
+    /// <summary>0.2.91: mods changed in Penumbra, or your character drawn again.</summary>
+    public PenumbraChanges Changes = null!;
     DateTime _outfitAt = DateTime.MinValue;
 
     byte[]? _eqp;
@@ -385,6 +388,7 @@ public sealed class Plugin : IDalamudPlugin
 
     public void Dispose()
     {
+        Changes?.Dispose();
         PI.UiBuilder.OpenMainUi -= OpenMain;
         PI.UiBuilder.OpenConfigUi -= OpenMain;
         FrameworkService.Update -= OnUpdate;

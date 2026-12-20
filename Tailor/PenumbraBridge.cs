@@ -205,6 +205,19 @@ public sealed class PenumbraBridge
         return res;
     }
 
+    /// <summary>0.2.91: the game paths a file loaded on your character stands for (null: not one Penumbra knows of). Asks Penumbra once, when first needed. Game thread.</summary>
+    public Func<string, List<string>?> GamePathsOfLoaded()
+    {
+        static string Key(string p) { if (p.StartsWith('|') && p.IndexOf('|', 1) is var e && e > 0) p = p.Substring(e + 1); return p.Replace('\\', '/'); }
+        Dictionary<string, List<string>>? map = null;
+        return file =>
+        {
+            if (!file.EndsWith(".sklb", StringComparison.OrdinalIgnoreCase)) return null;
+            if (map == null) { map = new(StringComparer.OrdinalIgnoreCase); foreach (var (actual, games) in AllFiles()) map[Key(actual)] = games; }
+            return map.GetValueOrDefault(Key(file));
+        };
+    }
+
     /// <summary>Every model on your character, modded or not: (file or game path, game paths). Game thread.</summary>
     public List<(string actual, List<string> games)> AllModels() =>
         AllFiles().Where(f => f.actual.EndsWith(".mdl", StringComparison.OrdinalIgnoreCase)).ToList();

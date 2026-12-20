@@ -1,6 +1,6 @@
 <Project Sdk="Dalamud.NET.Sdk/15.0.0">
   <PropertyGroup>
-    <Version>0.2.90</Version>
+    <Version>0.2.91</Version>
     <Authors>Husk &amp; Bone</Authors>
     <Description>Change the gear you are wearing, live in game, and save it into the mod with a backup.</Description>
     <Nullable>enable</Nullable>

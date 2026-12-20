@@ -299,7 +299,7 @@ public sealed class MainWindow : Window
 
     /// <summary>0.2.88: closing a piece draws your character again without the preview; read before that's done, the piece is
     /// missing from the list. So it's read once more when your character is back.</summary>
-    void RefreshWornSoon() => _p.Framework.RunOnTick(() => { if (_p.Session.Item == null) RefreshWorn(); }, TimeSpan.FromSeconds(2));
+    void RefreshWornSoon(string? openSlot = null) => _p.Framework.RunOnTick(() => { if (_p.Session.Item == null) RefreshWorn(openSlot); }, TimeSpan.FromSeconds(2));
 
     void RefreshWorn(string? openSlot = null)
     {
@@ -322,13 +322,15 @@ public sealed class MainWindow : Window
     }
 
     // ------------------------------------------------------------------ 0.2.2: a change of clothes
-    int _seenOutfit = -1;
+    int _seenOutfit = -1, _seenChanges;
     WornModel? _openNext;
     bool _stranded;        // the open piece came off, with edits not saved yet
 
     void OnOutfitChanged()
     {
         var s = _p.Session;
+        // 0.2.91: the game is still loading the new piece right now, so it can be missing from this first look: look once more
+        _p.Framework.RunOnTick(() => RefreshWorn(), TimeSpan.FromSeconds(2));
         if (s.Item == null) { _stranded = false; RefreshWorn(); return; }
         if (_p.Outfit?.Wears(s.Item) != false) { _stranded = false; RefreshWorn(); return; }   // still on (or a slot can't tell)
         if (s.Unsaved) { _stranded = true; RefreshWorn(); return; }                           // keep the edits: DrawPiece asks
@@ -343,7 +345,7 @@ public sealed class MainWindow : Window
         _stranded = false;
         s.Close();
         RefreshWorn(slot.Length > 0 ? slot : null);
-        RefreshWornSoon();
+        RefreshWornSoon(slot.Length > 0 ? slot : null);
     }
 
     void DrawStranded(Session s)
@@ -376,6 +378,8 @@ public sealed class MainWindow : Window
         ImGui.SetNextWindowViewport(ImGui.GetMainViewport().ID);    // the folder picker stays inside the game's window
         _dialog.Draw();
         if (_seenOutfit != _p.OutfitVersion) { _seenOutfit = _p.OutfitVersion; OnOutfitChanged(); }
+        // 0.2.91: the same item can look different: a mod turned on, swapped onto it, renamed
+        if (_p.Changes.Settled is var ch && ch >= 0 && ch != _seenChanges) { _seenChanges = ch; RefreshWorn(); }
         if (_openNext is { } nx) { _openNext = null; if (_p.Session.Item == null) _p.Session.Open(nx, _worn); }
         if (_p.SettingsNote.Length > 0)
         {

@@ -596,7 +596,7 @@ public sealed class Session : IDisposable
     {
         var item = Item;
         if (item == null || item.SlotName != "Hair") return;
-        var rig = HairRigReader.Read(out var note, out var skels);
+        var rig = HairRigReader.Read(out var note, out var skels, _p.Penumbra.GamePathsOfLoaded());
         // 0.2.85: your character is being drawn again (the piece open before this one was just put back): a moment later, up to 5 s
         if ((rig == null || !rig.KaoKnown || !rig.Bones.Keys.Any(HairRig.IsSway)) && tries < 20)
         {
@@ -2939,12 +2939,15 @@ public sealed class Session : IDisposable
         });
     }
 
+    /// <summary>0.2.91: Save pressed and nothing written: said in red under the piece, not in the small status line.</summary>
+    void NotSaved(string why) { Error = "Not saved: " + why; Status = ""; Plugin.Log.Information("Tailor: not saved: " + why); }
+
     /// <summary>Writes the edited piece into the mod (backing the file up first).</summary>
     public void Save()
     {
         if (Item == null) return;
-        if (RefitCrosses) { Status = "A refit to another body is saved as a new mod - press Save into mod again."; return; }
-        if (Busy) { Status = "Still working on the preview - press Save again in a moment."; return; }
+        if (RefitCrosses) { NotSaved("A refit to another body is saved as a new mod - press Save into mod again."); return; }
+        if (Busy) { NotSaved("Still working on the preview - press Save again in a moment."); return; }
         var item = Item;
         var settings = Edit.Clone();
         var bytes = Original;
@@ -2958,21 +2961,28 @@ public sealed class Session : IDisposable
         var seams = Seams;
         var otherSkin = OtherSkin;
         var refit = Refit;
-        if (settings.RefitOn && refit == null) { Status = "Still loading the body shapes - press Save again in a moment."; return; }
+        if (settings.RefitOn && refit == null) { NotSaved("Still loading the body shapes - press Save again in a moment."); return; }
         var rig = IsHair ? WorkRig : null;
-        if (settings.HairActive && rig == null) { Status = "Your hair bones aren't read yet - Hair / Hats tab."; return; }
+        if (settings.HairActive && rig == null) { NotSaved("Your hair bones aren't read yet - Hair / Hats tab."); return; }
         var bones = IsHair ? ActiveBones : null;
-        if (IsHair && !BonesOn && Bones.Tuned && (BoneBusy || bones == null)) { Status = BoneBusy ? "Still working out the hair's physics - press Save again in a moment." : "The movement changes couldn't be made (see Hair / Hats > Movement) - set it back to as it is to save without them."; return; }
-        if (IsHair && BonesOn && (BoneBusy || bones == null)) { Status = BoneBusy ? "Still working out the new hair bones - press Save again in a moment." : "The new hair bones aren't made (see the Hair / Hats tab) - untick Add hair bones to save without them."; return; }
+        // 0.2.91: a movement change that can't be made doesn't hold the save up (it wrote nothing, with only a small line to say so): the hair is saved without it, and says why
+        string tuneNote = "";
+        if (IsHair && !BonesOn && Bones.Tuned && bones == null)
+        {
+            if (BoneBusy) { NotSaved("still working out the hair's physics - press Save again in a moment."); return; }
+            tuneNote = " How it moves wasn't changed" + (BoneNote.Length > 0 ? $": {BoneNote.TrimEnd('.')}." : ": the movement changes couldn't be made for it.");
+            Plugin.Log.Information($"Tailor: saving without the movement changes: {(BoneNote.Length > 0 ? BoneNote : "no physics made")}");
+        }
+        if (IsHair && BonesOn && (BoneBusy || bones == null)) { NotSaved(BoneBusy ? "Still working out the new hair bones - press Save again in a moment." : "The new hair bones aren't made (see the Hair / Hats tab) - untick Add hair bones to save without them."); return; }
         var was = Was; var mash = _mash; var join = mash != null ? MashJoin() : null;
-        if (was != null && Rig == null) { Status = "Your hair bones aren't read yet - Hair / Hats tab."; return; }
+        if (was != null && Rig == null) { NotSaved("Your hair bones aren't read yet - Hair / Hats tab."); return; }
         string race = Rig?.Race ?? "";
         int hairSet = IsHair ? Est.HairSetOf(item.GamePaths) : 0;
         var keep = bones != null || was != null || join != null ? Saveable(settings) : null;
         string state = keep?.ToJson() ?? "";
         string modRoot = Path.Combine(_p.Penumbra.ModDirectory(), item.ModDir);
         var merge = MergeFiles.Count > 0 ? new Dictionary<string, byte[]>(MergeFiles, StringComparer.OrdinalIgnoreCase) : null;
-        Status = "Saving...";
+        Status = "Saving..."; Error = "";
         _cts = new CancellationTokenSource();
         _task = Task.Run(() =>
         {
@@ -3048,6 +3058,8 @@ public sealed class Session : IDisposable
                     Status = bones != null ? $"Saved into {item.ModName} {(bones.EstOnly ? "on the game's skeleton" : bones.PhybOnly ? "with its physics changed" : bones.GameSkel > 0 ? "on its own copy of the game's skeleton" : "with its new bones")} ({boneNote}). Redraw or change zones if they don't show. The old files are in Backups."
                                            : was != null ? $"Saved into {item.ModName} without Tailor's bones: the hair is on what it had before. The old files are in Backups."
                                            : $"Saved into {item.ModName}. The old file is in Backups.";
+                    Status += tuneNote;
+                    Plugin.Log.Information($"Tailor: saved into {item.ModName}: {item.RelPath}");
                     SavedAt = DateTime.UtcNow;
                     Error = "";
                     // 0.2.41: the work is in the mod now (and what was there before is in Backups): its project is done

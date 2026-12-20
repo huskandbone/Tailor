@@ -10,6 +10,18 @@ namespace Tailor.Core;
 
 public static class Est
 {
+    static readonly System.Text.RegularExpressions.Regex SkelPath = new(@"(c\d{4})/skeleton/hair/h(\d{4})/skl_\1h\2(\.[^/]*)?\.sklb$",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    /// <summary>0.2.91: whose hair skeleton a loaded file is: (c0801, 115), or null. games: the game paths Penumbra gives that file for (a
+    /// mod may call its file anything); without them, by its own path - Tailor's saves have a time in the name (skl_c0801h0115.t26121916200000.sklb).</summary>
+    public static (string race, int skel)? SkeletonOf(string file, IEnumerable<string>? games = null)
+    {
+        foreach (var p in (games ?? Array.Empty<string>()).Append(file))
+            if (SkelPath.Match(p.Replace('\\', '/')) is { Success: true } m) return (m.Groups[1].Value.ToLowerInvariant(), int.Parse(m.Groups[2].Value));
+        return null;
+    }
+
     public const string HairPath = "chara/xls/charadb/hairskeletontemplate.est";
 
     /// <summary>The table's entries: (set, race number e.g. 1801) -> skeleton number. Layout: count, then count x (set u16,
