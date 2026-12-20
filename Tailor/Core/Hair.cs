@@ -50,6 +50,9 @@ public sealed class HairSettings
     /// <summary>0.2.89, long hair on Held: bangs made to stay with the head sway at their ends, this much against short hair's
     /// (0 = they stay as they were made).</summary>
     public float HeldBangs;
+    /// <summary>0.2.92, Held (large breasts): the front swung forward this many degrees (ChestTilt) - below 0: as far as your chest needs (Fit to my chest).</summary>
+    public bool HeldChest;
+    public float ChestTiltDeg = -1f;
     /// <summary>0.2.25: the clean-up rules on the hair's weights (HairCleanup).</summary>
     public HairClean Clean = new();
 
@@ -103,6 +106,9 @@ public sealed class HairRig
     public Matrix4x4 KaoRest = Matrix4x4.Identity;
     /// <summary>0.2.3: every body bone's rest place in model space (for shapes on your body, like the chest's).</summary>
     public readonly Dictionary<string, Matrix4x4> BodyRest = new(StringComparer.Ordinal);
+    /// <summary>0.2.92: the body's bones the game draws a different size (the bust slider, Customize+): rest -> as drawn (BodyShapeRead).</summary>
+    public Dictionary<string, Matrix4x4> BodyShape = new(StringComparer.Ordinal);
+    public string ShapeNote = "";
     public bool KaoKnown;
     public string Race = "";
     /// <summary>The hair skeleton your hairstyle loads now (its number, -1 none) and its game path.</summary>
@@ -198,6 +204,7 @@ public sealed class HairRig
         foreach (var (k, b) in Bones) if (!k.StartsWith("j_ex_h", StringComparison.Ordinal)) r.Bones[k] = b;
         foreach (var n in All) if (!n.StartsWith("j_ex_h", StringComparison.Ordinal)) r.All.Add(n);
         foreach (var (k, m) in BodyRest) r.BodyRest[k] = m;
+        r.BodyShape = BodyShape; r.ShapeNote = ShapeNote;
         foreach (var gb in bones)
         {
             if (!gb.Name.StartsWith("j_ex_h", StringComparison.Ordinal)) continue;

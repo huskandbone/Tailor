@@ -1458,6 +1458,30 @@ public sealed class MainWindow : Window
         ImGui.TextWrapped("This tab is for hair and hats. Pick a hair or a hat on the left.");
     }
 
+    /// <summary>0.2.92: Held (large breasts) - the front over the chest, and how.</summary>
+    void DrawHeldChest(Session s)
+    {
+        var h = s.Edit.Hair;
+        bool on = h.HeldChest;
+        if (Theme.Check("Large breasts: lay the front over the chest##hbchest", ref on)) { h.HeldChest = on; s.Changed(); }
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("The hair hanging in front swings forward from the side of your head, so it sits over your chest instead\n" +
+                                                    "of going into it. Its shape stays the same. Fit to my chest uses your body as the game draws it: your bust\n" +
+                                                    "slider and Customize+ count. Someone with another bust size gets the best fit by doing it on their own character.");
+        if (!on) return;
+        ImGui.Indent();
+        bool fit = h.ChestTiltDeg < 0;
+        if (Theme.Check("Fit to my chest##hbchestfit", ref fit)) { h.ChestTiltDeg = fit ? -1f : MathF.Round(s.Last?.ChestTiltDeg ?? 15f); s.Changed(); }
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Swings the front just far enough to clear your chest as the game draws it (your bust slider and Customize+ count).");
+        float deg = fit ? s.Last?.ChestTiltDeg ?? 0f : h.ChestTiltDeg;
+        ImGui.SetNextItemWidth(200 * ImGuiHelpers.GlobalScale);
+        if (Theme.SliderFloat("Tilt forward##hbchesttilt", ref deg, 0f, 45f, "%.0f degrees")) { h.ChestTiltDeg = MathF.Round(deg); s.Changed(); }
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("How far the front swings forward from the side of your head. Its shape stays the same.");
+        if (s.Last is { ChestNeedDeg: > 0 } nd && !fit) Theme.Wrapped($"Your chest needs about {nd.ChestNeedDeg:0} degrees.", Theme.Muted);
+        if (s.Drape() == null || s.DrapeNote.Length > 0) Theme.Wrapped(s.DrapeNote, Theme.Muted);
+        Theme.Wrapped("Changed your bust or Customize+? Read my hair bones again (the round arrow on the Hair tab).", Theme.Muted);
+        ImGui.Unindent();
+    }
+
     static readonly (HairSource src, string label, string tip)[] HairSources =
     {
         (HairSource.Own, "As made", "The mod's own weights (the Sway slider and the brushes still work on them)."),
@@ -1730,8 +1754,12 @@ public sealed class MainWindow : Window
                 " The front goes on the side hair bones, like a held twintail; the back stays exactly as made.",
                 s.BonesOn && b.OnHeld && s.Edit.Hair.HeldFrontOnly));
         if (a.Long)
+        {
             rows.Add((Session.Pick.Held, 0, "Held", "Long hair: every lock that hangs down goes on the game's long hair bones and keeps its curve; the crown stays on your head.",
-                s.BonesOn && b.OnHeld && !s.Edit.Hair.HeldFrontOnly));
+                s.BonesOn && b.OnHeld && !s.Edit.Hair.HeldFrontOnly && !s.Edit.Hair.HeldChest));
+            rows.Add((Session.Pick.HeldChest, 0, "Held (large breasts)", "Held, and the hair hanging in front swings forward from the side of your head to sit over your chest - " +
+                "as far as your chest needs as the game draws it (bust slider and Customize+ included), or by Tilt forward.", s.BonesOn && b.OnHeld && !s.Edit.Hair.HeldFrontOnly && s.Edit.Hair.HeldChest));
+        }
         else
             rows.Add((Session.Pick.Held, 0, "Held", "Shorter hair: if nothing hangs down it goes on the game's short hair bones and only its ends sway (ear length, bobs). Strands that do hang are held as long hair.",
                 s.BonesOn && b.OnHeld && !s.Edit.Hair.HeldFrontOnly));
@@ -1995,6 +2023,7 @@ public sealed class MainWindow : Window
         if (Theme.Check("Only the front##hbfront", ref fo)) { s.Edit.Hair.HeldFrontOnly = fo; s.Changed(); s.UpdateBones(); }
         if (ImGui.IsItemHovered()) ImGui.SetTooltip("Only the hair hanging in front goes on the game's side hair bones. The back and the rest keep\n" +
                                                     "exactly the weights and physics the hair came with. For hair whose back already moves well.");
+        DrawHeldChest(s);
         bool bg = s.Edit.Hair.HeldBangs > 0f;
         if (Theme.Check("Bangs sway too##hbbangs", ref bg)) { s.Edit.Hair.HeldBangs = bg ? 1f : 0f; s.Changed(); s.UpdateBones(); }
         if (ImGui.IsItemHovered()) ImGui.SetTooltip("For bangs that stay stiff on your head. Their ends sway like short hair's, on the front bone of one\n" +

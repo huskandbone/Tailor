@@ -147,15 +147,16 @@ public sealed class Session : IDisposable
     }
 
     /// <summary>0.2.25: a suggestion picked (pick-a-skeleton): what it is.</summary>
-    public enum Pick { AsIs, HeldFront, Held, Game, Auto }
+    public enum Pick { AsIs, HeldFront, Held, HeldChest, Game, Auto }
     public void UsePick(Pick k, int skel = 0)
     {
         if (k == Pick.AsIs) { if (BonesOn) StopBones(); Changed(); return; }
         if (!BonesOn) { BonesOn = true; Placing = false; KeepHairWeights = false; _keepSource = null; }
         switch (k)
         {
-            case Pick.HeldFront: UseHeld(false); Edit.Hair.HeldFrontOnly = true; break;
-            case Pick.Held: UseHeld(false); Edit.Hair.HeldFrontOnly = false; break;
+            case Pick.HeldFront: UseHeld(false); Edit.Hair.HeldFrontOnly = true; Edit.Hair.HeldChest = false; break;
+            case Pick.Held: UseHeld(false); Edit.Hair.HeldFrontOnly = false; Edit.Hair.HeldChest = false; break;
+            case Pick.HeldChest: UseHeld(false); Edit.Hair.HeldFrontOnly = false; Edit.Hair.HeldChest = true; break;
             case Pick.Game:
                 UseGameBest();
                 if (skel > 0) { Bones.GameSkel = skel; GameSkelAuto = false; }
@@ -1199,6 +1200,33 @@ public sealed class Session : IDisposable
 
     /// <summary>Shapes fitted to the body you have loaded (bent to your character's race first, as the game bends it), each on
     /// the bone that moves that part: breasts, upper chest, upper back, butt. Null: no body, or nothing could be fitted.</summary>
+    ChestDrape? _drape; object? _drapeBody; HairRig? _drapeRig; string _drapeFor = "";
+    /// <summary>0.2.92: what Held (large breasts) fits the hair to.</summary>
+    public string DrapeNote = "";
+
+    /// <summary>0.2.92, Held (large breasts): your chest as the game draws it, for the front to lie over (null: off, or no body yet).</summary>
+    public ChestDrape? Drape()
+    {
+        if (!IsHair || !Edit.Hair.HeldChest || !BonesOn || !Bones.OnHeld) return null;
+        var body = _p.Body; var rig = Rig;
+        if (body == null || body.Empty || rig == null || rig.BodyRest.Count == 0) { DrapeNote = "Needs your body (My body tab) and your character drawn."; return null; }
+        var races = _p.BodyRaces;
+        string bodyRace = races.Contains(rig.Race) ? rig.Race : races.FirstOrDefault() ?? rig.Race;
+        string key = rig.Race + "|" + bodyRace;
+        if (ReferenceEquals(body, _drapeBody) && ReferenceEquals(rig, _drapeRig) && key == _drapeFor) return _drape;
+        _drapeBody = body; _drapeRig = rig; _drapeFor = key;
+        Dictionary<string, Affine>? chain = null;
+        if (bodyRace != rig.Race)
+        {
+            try { chain = BodyShapes.RaceChain(Plugin.Data.GetFile(HairSwap.PbdPath)?.Data, bodyRace, rig.Race); }
+            catch (Exception e) { Plugin.Log.Warning(e, "Tailor: couldn't read the game's race shapes"); }
+        }
+        float top = rig.BodyRest.TryGetValue("j_kubi", out var neck) ? neck.Translation.Y : rig.KaoRest.Translation.Y - 0.08f;
+        _drape = new ChestDrape(body, chain, rig.BodyShape, top);
+        DrapeNote = rig.ShapeNote.Length > 0 ? rig.ShapeNote : "Fitted to the body you wear.";
+        return _drape;
+    }
+
     public List<BodyShape>? ChestShapes()
     {
         var body = _p.Body; var rig = Rig;
@@ -2189,6 +2217,7 @@ public sealed class Session : IDisposable
         var added = MashAdded.ToList(); int left = MashOff.Count;
         string desc = $"Made with Tailor from {item.ModName}" + (left > 0 ? $", {left} of its sections left out" : "") + (added.Count > 0 ? $", with {string.Join(", ", added)} added" : "") + ".";
         MashNote = "Making the new mod...";
+        var drape = Drape();       // 0.2.92: Held (large breasts) - built here, on the game's thread
         Task.Run(() =>
         {
             string folder = "", shown = ""; string err = ""; List<string> notes = new();
@@ -2200,7 +2229,7 @@ public sealed class Session : IDisposable
                 // 0.2.78: on/off switches are named after the file they're in, so they're set for the new mod
                 string newTag = settings.Switches.Count > 0 ? PartSwitches.Tag(folder, item.RelPath) : "";
                 settings.SwitchTag = newTag;
-                var r = GearEditor.Apply(bytes, settings, body, default, _cache, donors, seams, rig, otherSkin: otherSkin, refit: refit);
+                var r = GearEditor.Apply(bytes, settings, body, default, _cache, donors, seams, rig, otherSkin: otherSkin, refit: refit, drape: drape);
                 if (!MdlFile.Read(r.Bytes).Write().AsSpan().SequenceEqual(r.Bytes)) throw new IOException("The edited model didn't read back the same - not saved.");
                 var files = HairMashup.PlanMod(baseRoot, item.RelPath, item.GamePaths, hairSet, r.Bytes, merge, vname, desc, out notes, ver);
                 string root = Path.Combine(modDirAll, folder);
@@ -2679,12 +2708,13 @@ public sealed class Session : IDisposable
         _cts = new CancellationTokenSource();
         var ct = _cts.Token;
         Status = "Working...";
+        var drape = Drape();       // 0.2.92: Held (large breasts) - built here, on the game's thread
         _task = Task.Run(() =>
         {
             try
             {
                 var donors = WithParts(donors0, bytes, settings, beforeMerge, ownCount);     // 0.2.63: off the game's frame
-                var r = GearEditor.Apply(bytes, settings, body, ct, _cache, donors, seams, rig, otherSkin: otherSkin, refit: refit);
+                var r = GearEditor.Apply(bytes, settings, body, ct, _cache, donors, seams, rig, otherSkin: otherSkin, refit: refit, drape: drape);
                 if (ct.IsCancellationRequested) return;
                 if (bones != null) bones = HeldHair.Pick(bones, r.Bytes);
                 if (join != null) bones = join(mash!, bones);
@@ -2865,6 +2895,7 @@ public sealed class Session : IDisposable
         var now = col is { } c0 ? _p.Penumbra.ModSettings(c0.id, item.ModDir) : null;
         name = name.Trim().Length > 0 ? name.Trim() : RefitModName;
         Status = into ? "Saving..." : "Making the new mod..."; Error = "";
+        var drape = Drape();       // 0.2.92: Held (large breasts) - built here, on the game's thread
         Task.Run(() =>
         {
             string folder = item.ModDir, shown = item.ModName, err = ""; RefitMod.Plan? plan = null;
@@ -2873,7 +2904,7 @@ public sealed class Session : IDisposable
                 if (!into) { var v = HairMashup.NextVersion(modDirAll, name); folder = v.folder; shown = v.name; }
                 byte[] Made(EditSettings e, byte[] from, bool full)
                 {
-                    var r = full ? GearEditor.Apply(from, e, body, default, _cache, donors, seams, null, otherSkin: otherSkin, refit: refit) : GearEditor.Apply(from, e, null);
+                    var r = full ? GearEditor.Apply(from, e, body, default, _cache, donors, seams, null, otherSkin: otherSkin, refit: refit, drape: drape) : GearEditor.Apply(from, e, null);
                     if (!MdlFile.Read(r.Bytes).Write().AsSpan().SequenceEqual(r.Bytes)) throw new IOException("The edited model didn't read back the same - not saved.");
                     return r.Bytes;
                 }
@@ -2984,11 +3015,12 @@ public sealed class Session : IDisposable
         var merge = MergeFiles.Count > 0 ? new Dictionary<string, byte[]>(MergeFiles, StringComparer.OrdinalIgnoreCase) : null;
         Status = "Saving..."; Error = "";
         _cts = new CancellationTokenSource();
+        var drape = Drape();       // 0.2.92: Held (large breasts) - built here, on the game's thread
         _task = Task.Run(() =>
         {
             try
             {
-                var r = GearEditor.Apply(bytes, settings, body, default, _cache, donors, seams, rig, otherSkin: otherSkin, refit: refit);
+                var r = GearEditor.Apply(bytes, settings, body, default, _cache, donors, seams, rig, otherSkin: otherSkin, refit: refit, drape: drape);
                 // the saved model must read back cleanly before it goes in the mod
                 var check = MdlFile.Read(r.Bytes);
                 if (!check.Write().AsSpan().SequenceEqual(r.Bytes)) throw new IOException("The edited model didn't read back the same - not saved.");

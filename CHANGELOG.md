@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.93
+
+- **Held (large breasts):** a new choice for long hair. It's Held, and the hair hanging in front swings forward from beside your
+  ears, so it sits over your chest instead of going into it. The locks keep their shape; only their angle changes.
+- **Fit to my chest** swings it just far enough for your body as the game draws it: your bust slider and Customize+ count.
+  Or set it yourself with **Tilt forward**. Someone with a different bust size gets the best fit by doing it on their own character.
+
 ## 0.2.91
 
 - **Save into mod works on every hair again:** with Keep off my body or a movement change on, a hair whose bones Tailor couldn't

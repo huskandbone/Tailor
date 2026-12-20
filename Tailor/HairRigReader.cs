@@ -86,6 +86,9 @@ public static unsafe class HairRigReader
                 rig.Bones[name] = new HairRig.Bone { Name = name, Parent = parent, Head = model.Translation };
             }
         }
+        // 0.2.92: the sizes the game draws your body's bones at (the bust slider, Customize+)
+        try { rig.BodyShape = ReadShape(sk, out var shapeNote); rig.ShapeNote = shapeNote; }
+        catch (Exception e) { Plugin.Log.Warning(e, "Tailor: couldn't read your body's shape"); }
         // the hairstyle whose own bones are loaded: its j_ex_hNNNN set (one hair skeleton at a time)
         var sets = rig.Bones.Keys.Select(HairRig.ExParts).Where(x => x != null).GroupBy(x => x!.Value.num).OrderByDescending(g => g.Count()).ToList();
         if (sets.Count > 0) rig.ExSet = sets[0].Key;
@@ -121,6 +124,29 @@ public static unsafe class HairRigReader
         var draw = go->DrawObject;
         if (draw == null || draw->GetObjectType() != SceneObjectType.CharacterBase) return null;
         return ((CharacterBase*)draw)->Skeleton;
+    }
+
+    /// <summary>0.2.92: the body skeleton's bones at rest and as drawn now - BodyShapeRead keeps only their sizes.</summary>
+    static Dictionary<string, Matrix4x4> ReadShape(RenderSkeleton* sk, out string note)
+    {
+        note = "";
+        var hs = Havok(sk, 0);
+        if (hs == null || sk->PartialSkeletons[0].HavokPoses.IsEmpty) return new();
+        var hp = sk->PartialSkeletons[0].GetHavokPose(0);
+        if (hp == null || hp->ModelPose.Data == null) return new();
+        int n = Math.Min(hs->Bones.Length, hp->ModelPose.Length);
+        if (n <= 0 || hs->Bones.Data == null || hs->ParentIndices.Data == null || hs->ParentIndices.Length < n || hs->ReferencePose.Data == null || hs->ReferencePose.Length < n) return new();
+        var names = new string[n]; var parent = new int[n]; var rest = new BodyShapeRead.Qs[n]; var live = new BodyShapeRead.Qs[n];
+        static BodyShapeRead.Qs Of(in hkQsTransformf t) => new(new Vector3(t.Translation.X, t.Translation.Y, t.Translation.Z),
+            new Quaternion(t.Rotation.X, t.Rotation.Y, t.Rotation.Z, t.Rotation.W), new Vector3(t.Scale.X, t.Scale.Y, t.Scale.Z));
+        for (int i = 0; i < n; i++)
+        {
+            names[i] = hs->Bones.Data[i].Name.String ?? ""; parent[i] = hs->ParentIndices.Data[i];
+            rest[i] = Of(hs->ReferencePose.Data[i]); live[i] = Of(hp->ModelPose.Data[i]);
+        }
+        var res = BodyShapeRead.Changes(names, parent, rest, live, out note);
+        Plugin.Log.Information("Tailor: " + note + (res.Count > 0 ? " " + string.Join(", ", res.Keys.Take(12)) : ""));
+        return res;
     }
 
     static hkaSkeleton* Havok(RenderSkeleton* sk, int p)

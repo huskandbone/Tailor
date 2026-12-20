@@ -271,6 +271,8 @@ public sealed class EditResult
     public float RefitMost;
     /// <summary>Hair: points given fresh weights, points moved off bones you don't have, and the check of the result.</summary>
     public int HairFresh, HairMoved, HairPosed;      // HairPosed (0.1.24): points reshaped by posed locks
+    public int ChestDraped;                          // 0.2.92: front points swung forward (Held (large breasts))
+    public float ChestTiltDeg, ChestNeedDeg;          // 0.2.92: by how much, and how much your chest needs
     public List<HairPartCheck>? HairCheck;
     public int HairHeld;                             // 0.2.15: points held in front or behind (LOD 0)
     public int HairShort;                            // 0.2.80: points of short hair held (LOD 0)
@@ -865,7 +867,7 @@ public static class GearEditor
 
     public static EditResult Apply(byte[] original, EditSettings s, BodySurface? body, CancellationToken ct = default, NearestCache? cache = null,
                                    IReadOnlyDictionary<string, Donor>? donors = null, SeamGuide? seams = null, HairRig? rig = null,
-                                   BodySurface? otherSkin = null, RefitField? refit = null)
+                                   BodySurface? otherSkin = null, RefitField? refit = null, ChestDrape? drape = null)
     {
         var res = new EditResult();
         var m = MdlFile.Read(original);
@@ -1035,6 +1037,50 @@ public static class GearEditor
                     res.HairHeld += hp.Group.Count(g => g is HairGroup.Front or HairGroup.Back);
                 }
             return heldLods[l] = parts.ToDictionary(x => x.Mesh);
+        }
+        // 0.2.92, Held (large breasts): the front swung forward over your chest, its shape kept - by Tilt forward, or as far as your chest needs
+        bool tiltOn = hairOn && heldHair != null && s.Hair.HeldChest && rig != null;
+        var tilt = tiltOn ? ChestTilt.For(rig!) : null;
+        float tiltBy = float.NaN;
+        float TiltBy()
+        {
+            if (!float.IsNaN(tiltBy)) return tiltBy;
+            float need = 0f;
+            if (drape != null && Held(0) is { } h0)
+                need = drape.Needed(h0.Values.SelectMany(pt => pt.Rig.Where((_, v) => v < pt.Group.Length && pt.Group[v] == HairGroup.Front)), tilt!, 0.008f);
+            const float Deg = 180f / MathF.PI;
+            res.ChestNeedDeg = need * Deg;
+            tiltBy = s.Hair.ChestTiltDeg >= 0 ? Math.Min(s.Hair.ChestTiltDeg, 45f) / Deg : need;
+            res.ChestTiltDeg = tiltBy * Deg;
+            res.Report.Add(tiltBy > 0 ? $"The front swung {tiltBy * Deg:0} degrees forward{(drape != null ? $" (your chest needs about {need * Deg:0})" : "")}."
+                                      : drape == null && s.Hair.ChestTiltDeg < 0 ? "Held (large breasts) needs your body (My body tab) to fit the front to your chest." : "The front already hangs clear of your chest.");
+            return tiltBy;
+        }
+        var tiltLods = new Dictionary<int, Dictionary<int, Vector3[]>?>();
+        Dictionary<int, Vector3[]>? Drape(int l)
+        {
+            if (!tiltOn || TiltBy() <= 0) return null;
+            if (tiltLods.TryGetValue(l, out var done)) return done;
+            var held = Held(l);
+            Dictionary<int, Vector3[]>? moves = null;
+            if (held != null)
+            {
+                moves = new();
+                foreach (var pt in held.Values)
+                {
+                    var share = ChestTilt.Shares(pt.Group.Select(g => g == HairGroup.Front).ToArray(), pt.P.Length, pt.Tris);
+                    var mv = new Vector3[pt.P.Length]; bool any = false;
+                    for (int v = 0; v < mv.Length; v++)
+                    {
+                        if (share[v] <= 0) continue;
+                        mv[v] = tilt!.Move(pt.Rig[v], tiltBy) * share[v];
+                        if (mv[v] != Vector3.Zero) { any = true; if (l == 0) res.ChestDraped++; }
+                    }
+                    if (any) moves[pt.Mesh] = mv;
+                }
+            }
+            tiltLods[l] = moves;
+            return moves;
         }
         // 0.2.80: short hair held - where it ends all round the head, told from the whole hair as it's edited
         ShortHeld? shortHair = null; bool shortTried = false;
@@ -1227,7 +1273,8 @@ public static class GearEditor
                 bool sculpt = !StaysPut(mi) && shapeStrokes.Any(k => k.Hits(slot - 1));
                 float puff = PuffOf(e, mi);
                 var rfMesh = rf != null && rf.TryGetValue(mi, out var rfmm) ? rfmm : default;
-                bool moves = e.MovesPoints || s.Whole.MovesPoints || sculpt || rfMesh.move != null;
+                var draped = Drape(l) is { } dd && dd.TryGetValue(mi, out var dmv) ? dmv : null;
+                bool moves = e.MovesPoints || s.Whole.MovesPoints || sculpt || rfMesh.move != null || draped != null;
                 var meshX = Xform(e, pivot);
                 var ne = m.Element(mi, VUsage.Normal);
                 var dirEls = new List<VElement>();
@@ -1423,6 +1470,7 @@ public static class GearEditor
                             poseTurn = pt;
                             if (l == 0 && (pq - qr).LengthSquared() > 1e-8f) res.HairPosed++;
                         }
+                        if (draped != null && v < draped.Length) q += draped[v];
                         m.WriteVec(mi, pe, v, new Vector4(q, p4.W));
                         foreach (var de in dirEls)
                         {
