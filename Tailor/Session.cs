@@ -1299,10 +1299,22 @@ public sealed class Session : IDisposable
         return HairBoneTemplates.Load(race, set, ownSkel, ownSk, ownPh, gameEst, gp => Get("", gp), e => Plugin.Log.Warning(e, "Tailor: couldn't read the game's hair skeletons"));
     }
 
+    /// <summary>0.2.94: the body piece whose shapes this piece refits with: a top's or bottoms' own; an accessory's by what it lies on
+    /// (a jacket on the necklace slot: the chest) - "" for one that hardly touches the body.</summary>
+    public string RefitPart = "";
+    public static readonly string[] AccessorySlots = { "Earrings", "Necklace", "Bracelets", "Ring" };
+    string PartToRefit(WornModel item)
+    {
+        if (item.SlotName is "Chest" or "Legs") return item.SlotName;
+        if (!AccessorySlots.Contains(item.SlotName) || Model is not { } m) return "";
+        try { return ClothMashup.BodyPartOf(m); } catch (Exception e) { Plugin.Log.Warning(e, "Tailor: couldn't tell what this accessory lies on"); return ""; }
+    }
+
     /// <summary>Your body mod's shapes for this piece's slot, and which the piece fits best (in the background).</summary>
     void LoadSizes(WornModel item)
     {
-        string code = item.SlotName == "Chest" ? "top" : item.SlotName == "Legs" ? "dwn" : "";
+        RefitPart = PartToRefit(item);
+        string code = RefitPart == "Chest" ? "top" : RefitPart == "Legs" ? "dwn" : "";
         if (code.Length == 0) return;
         string modDir = _p.Penumbra.ModDirectory();
         if (modDir.Length == 0) return;
@@ -1310,7 +1322,7 @@ public sealed class Session : IDisposable
         string root = "", rel = "", gamePath = BodyFinder.BarePathFor(item.Race, code);
         if (_p.Config.BodyWorn)
         {
-            var wb = _p.WornBody.Where(w => w.Slot == item.SlotName).OrderBy(w => w.Race == item.Race ? 0 : 1).FirstOrDefault();
+            var wb = _p.WornBody.Where(w => w.Slot == RefitPart).OrderBy(w => w.Race == item.Race ? 0 : 1).FirstOrDefault();
             if (wb != null)
             {
                 var full = Path.GetFullPath(wb.File);
@@ -1320,7 +1332,7 @@ public sealed class Session : IDisposable
                 if (cut > 0) { root = Path.Combine(modDir, inside.Substring(0, cut)); rel = inside.Substring(cut + 1); gamePath = wb.GamePath; }
             }
         }
-        else if (_p.Config.BodyModDir.Length > 0 && _p.Config.BodyFiles.FirstOrDefault(x => BodySurface.SlotOfName(x) == item.SlotName) is { } f)
+        else if (_p.Config.BodyModDir.Length > 0 && _p.Config.BodyFiles.FirstOrDefault(x => BodySurface.SlotOfName(x) == RefitPart) is { } f)
         {
             root = Path.Combine(modDir, _p.Config.BodyModDir); rel = f.Replace('\\', '/');
         }
@@ -2445,7 +2457,7 @@ public sealed class Session : IDisposable
         // the new body's other piece (its legs for a top, its torso for bottoms): the one you wear when refitting to
         // the shape you wear, else the pack's piece that names the same body
         var toOpt = sizes.FirstOrDefault(o => string.Equals(o.Key, to, StringComparison.OrdinalIgnoreCase));
-        string otherSlot = item?.SlotName == "Chest" ? "Legs" : item?.SlotName == "Legs" ? "Chest" : "";
+        string otherSlot = RefitPart == "Chest" ? "Legs" : RefitPart == "Legs" ? "Chest" : "";
         string wornOther = "";
         if (toOpt != null && toOpt.Mod.Length == 0 && YourSize >= 0 && YourSize < sizes.Count && ReferenceEquals(sizes[YourSize], toOpt) && _p.Config.BodyWorn)
             wornOther = _p.WornBody.FirstOrDefault(w => w.Slot == otherSlot)?.File ?? "";

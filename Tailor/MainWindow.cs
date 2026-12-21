@@ -1081,7 +1081,7 @@ public sealed class MainWindow : Window
         if (hairy) tabs.Add(("hair", "Hair / Hats", slot == "Hair" ? Ico.Hair : Ico.Hat));
         if (slot == "Hair" || s.IsGear) tabs.Add(("mashup", "Mashup", Ico.Scissors));      // 0.2.43: clothing too
         if (clothes) tabs.Add(("jiggle", "Jiggle", Ico.Jelly));
-        if (slot is "Chest" or "Legs") tabs.Add(("refit", "Refit", Ico.Tape));
+        if (slot is "Chest" or "Legs" || Session.AccessorySlots.Contains(slot)) tabs.Add(("refit", "Refit", Ico.Tape));      // 0.2.94: accessories too
         tabs.Add(("edits", "Edits", Ico.Move));
         if (!clothes && slot != "Hair") tabs.Add(("jiggle", "Jiggle", Ico.Jelly));
         if (_selectSub.Length > 0) { _sub = _selectSub; _selectSub = ""; }
@@ -1324,6 +1324,17 @@ public sealed class MainWindow : Window
         Theme.Section(Ico.Tape, "Refit to another body");
         Theme.Wrapped("Made for another size, or for another body of the same family? Refit moves the piece onto the new shape: its skin lands " +
                       "on it, and the cloth keeps its distance over it. Refit and jiggle work together - set both, then save once.", Theme.Muted);
+        // 0.2.94: an accessory refits with the shapes of what it lies on (a jacket on the necklace slot: your chest)
+        if (s.Item != null && Session.AccessorySlots.Contains(s.Item.SlotName))
+        {
+            if (s.RefitPart.Length == 0)
+            {
+                Theme.Wrapped("This piece hardly lies on your body (like an earring or a ring), so there's no body shape to refit it to. " +
+                              "Accessories that are really clothes - a jacket or a top on this slot - refit here like any top.", Theme.Peach);
+                return;
+            }
+            Theme.Wrapped($"This accessory lies on your {(s.RefitPart == "Chest" ? "upper body" : "legs")}, so it refits with your body's {(s.RefitPart == "Chest" ? "chest" : "legs")} shapes.", Theme.Muted);
+        }
         ImGui.Spacing();
         if (Theme.IconOnly("bodiesagain", Ico.Refresh)) s.ReloadSizes();
         if (ImGui.IsItemHovered()) ImGui.SetTooltip("Look for the installed bodies again, after you install one in Penumbra.");
@@ -1332,7 +1343,7 @@ public sealed class MainWindow : Window
         if (!usable)
         {
             Theme.Wrapped(s.SizesBusy ? "Reading the body shapes..." : s.SizesNote.Length > 0 ? s.SizesNote
-                : "Refit works on tops and bottoms, with the shapes of the body mod you're wearing (My body tab: Use the body I'm wearing).", Theme.Peach);
+                : "Refit works on tops, bottoms and accessories worn like clothes, with the shapes of the body mod you're wearing (My body tab: Use the body I'm wearing).", Theme.Peach);
             return;
         }
         var e = s.Edit;

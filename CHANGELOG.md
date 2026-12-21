@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.94
+
+- **Refit on accessories:** an accessory that's really clothing (a top or jacket on the bracelet or necklace slot) gets the
+  Refit tab, using your body's chest or legs shapes, whichever it lies on. Necklaces refit with your chest shapes. A plain
+  earring or ring says there's nothing to fit it to.
+
 ## 0.2.93
 
 - **Held (large breasts):** a new choice for long hair. It's Held, and the hair hanging in front swings forward from beside your

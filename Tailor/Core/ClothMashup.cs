@@ -34,6 +34,35 @@ public static class ClothMashup
         return "";
     }
 
+    /// <summary>0.2.94: which of your body's pieces a piece lies on, by the bones its points hang from - "Chest" (collar, chest, arms,
+    /// waist), "Legs" (skirt, legs), or "" when it hardly touches the body (an earring, a ring). For accessories that are really
+    /// clothes (a jacket on the necklace slot): they refit with that piece's body shapes.</summary>
+    public static string BodyPartOf(MdlFile m)
+    {
+        int chest = 0, legs = 0, all = 0;
+        foreach (int mi in m.LodMeshes(0))
+        {
+            var me = m.Meshes[mi];
+            var table = me.BoneTableIndex < m.BoneTables.Count ? m.BoneTables[me.BoneTableIndex] : new List<ushort>();
+            for (int v = 0; v < me.VertexCount; v++)
+            {
+                all++;
+                string best = ""; int most = 0;
+                foreach (var (slot, w) in m.ReadWeights(mi, v))
+                    if (w > most && slot < table.Count && table[slot] < m.BoneNames.Count) { most = w; best = AreaOf(m.BoneNames[table[slot]]); }
+                int sp = best.IndexOf(' ');
+                switch (sp > 0 && !best.StartsWith("upper") && !best.StartsWith("lower") ? best[..sp] : best)
+                {
+                    case "collar" or "chest" or "top" or "waist" or "sleeve" or "cuff": chest++; break;
+                    case "skirt" or "upper leg left" or "upper leg right" or "lower leg left" or "lower leg right": legs++; break;
+                }
+            }
+        }
+        int body = Math.Max(chest, legs);
+        if (body < 150 || body < all / 5) return "";
+        return chest >= legs ? "Chest" : "Legs";
+    }
+
     static readonly string[] Order = { "head", "collar", "chest", "front", "back", "waist", "sleeve left", "sleeve right", "cuff left", "cuff right",
                                        "hand left", "hand right", "skirt", "upper leg left", "upper leg right", "lower leg left", "lower leg right",
                                        "foot left", "foot right", "other" };
