@@ -152,6 +152,18 @@ public static class BodyFinder
         return (size, words, dressed);
     }
 
+    /// <summary>0.3.1: the size a shape names ("XS" to "XL"), or "".</summary>
+    public static string SizeOf(SizeOption o) => Read1(o).size;
+    /// <summary>The size an option's name says, or "".</summary>
+    public static string SizeIn(string name) => Read1(new SizeOption("", "", name, "")).size;
+    /// <summary>Of one body's shapes, the one like <paramref name="like"/> in that size, or the nearest size it has.</summary>
+    public static SizeOption? AtSize(IEnumerable<SizeOption> shapes, SizeOption like, string size)
+    {
+        string text = Regex.Replace(like.Section + " " + like.Name, @"\b(x|extra)[\s-]*(large|small)\b", " ", RegexOptions.IgnoreCase);
+        string rest = string.Join(" ", Regex.Matches(text, @"[\p{L}\p{N}]+").Select(m => m.Value).Where(w => Size(w).Length == 0));
+        return Nearest(shapes, new SizeOption(like.Group, "", rest + " " + size, "")).FirstOrDefault();
+    }
+
     static readonly string[] Ladder = { "XS", "S", "M", "L", "XL" };
     /// <summary>The shape of a body to start on when it's picked: the one most like <paramref name="like"/>, else its first.</summary>
     public static SizeOption? Closest(IEnumerable<SizeOption> shapes, SizeOption? like) => Nearest(shapes, like).FirstOrDefault();

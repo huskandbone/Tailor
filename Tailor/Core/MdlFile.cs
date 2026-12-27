@@ -81,7 +81,7 @@ public sealed class MdlShapeMesh
     public uint ValueCount, ValueOffset;
 }
 
-public sealed class MdlFile
+public sealed partial class MdlFile
 {
     public const uint V5 = 0x01000005, V6 = 0x01000006;
 
@@ -115,7 +115,11 @@ public sealed class MdlFile
     byte[] _boundingBoxes = new byte[128];
     public List<byte[]> BoneBoxes = new();
     byte[] _trailing = Array.Empty<byte>();        // anything between the boxes and the data
-    public byte[] Data = Array.Empty<byte>();      // vertex + index data, from the header end
+    byte[] _data = Array.Empty<byte>(); int _dataLength;
+    /// <summary>Vertex + index data, from the header end. (A file looked at by an MdlReader has a borrowed array there, longer than the data.)</summary>
+    public byte[] Data { get => _data; set { _data = value; _dataLength = value.Length; } }
+    internal void Borrow(byte[] array, int length) { _data = array; _dataLength = length; }
+    internal int HeaderEnd => _headerEnd;
     int _headerEnd;
     int _bboxAt;                                   // where the boxes began in the original
 
@@ -154,13 +158,22 @@ public sealed class MdlFile
     public static MdlFile Read(byte[] b)
     {
         var m = new MdlFile();
-        m.Parse(b);
+        m.Parse(b, b.Length);
+        m.Data = b.AsSpan(m._headerEnd).ToArray();
         return m;
     }
 
-    void Parse(byte[] b)
+    /// <summary>0.4.2: only what's before the points: names, parts, tables. head: the file's first bytes, all of its header; fileLength: how long the whole is.</summary>
+    internal static MdlFile ReadHead(byte[] head, long fileLength)
     {
-        if (b.Length < 0x44) throw new MdlException("file too short");
+        var m = new MdlFile(); m.Parse(head, fileLength); return m;
+    }
+    /// <summary>How long a header is, by a file's first 12 bytes.</summary>
+    internal static long HeadLength(ReadOnlySpan<byte> first) => 0x44L + BitConverter.ToUInt32(first[4..]) + BitConverter.ToUInt32(first[8..]);
+
+    void Parse(byte[] b, long length)
+    {
+        if (length < 0x44) throw new MdlException("file too short");
         var r = new BinaryReader(new MemoryStream(b));
         Version = r.ReadUInt32();
         if (Version != V5 && Version != V6) throw new MdlException($"unknown .mdl version {Version:X8}");
@@ -252,7 +265,7 @@ public sealed class MdlFile
             // tables tight, but some tools pad it out (Hecate hair: 256 entries for 17 bones) - the data after it starts there.
             // Tables are read by their own offsets, and written back packed (Write counts them again).
             long byHeader = tStart + 4L * heads.Length + 2L * BoneTableArrayCountTotal;
-            if (byHeader >= end && byHeader <= b.Length) end = byHeader;
+            if (byHeader >= end && byHeader <= length) end = byHeader;
             else if (byHeader < end) throw new MdlException("bone tables run past their own size in the header");
             r.BaseStream.Position = end;
         }
@@ -280,7 +293,7 @@ public sealed class MdlFile
         int here = (int)r.BaseStream.Position;
         if (here > _headerEnd) throw new MdlException("header runs past the data");
         _trailing = b.AsSpan(here, _headerEnd - here).ToArray();
-        Data = b.AsSpan(_headerEnd).ToArray();
+        if (_headerEnd > length) throw new MdlException("the file ends in its header");
 
         BoneNames = new List<string>();
         foreach (var o in BoneNameOffsets) BoneNames.Add(Str(o));
@@ -563,6 +576,27 @@ public sealed class MdlFile
         SetMH16(6, (ushort)AttributeNames.Count);
         Dirty = true;
         return AttributeNames.Count - 1;
+    }
+
+    /// <summary>0.4.0: gives an attribute another name (the parts that have it keep it).</summary>
+    public void RenameAttribute(int i, string name)
+    {
+        if (AttributeNames[i] == name || AttributeNames.Contains(name)) return;
+        BitConverter.TryWriteBytes(_attrOffsets.AsSpan(4 * i), AddString(name)); AttributeNames[i] = name; Dirty = true;
+    }
+
+    /// <summary>The number of a material, put at the end of the list when it isn't there.</summary>
+    public int AddMaterial(string name)
+    {
+        int i = MaterialNames.IndexOf(name); if (i >= 0) return i;
+        var no = new byte[_materialOffsets.Length + 4]; Buffer.BlockCopy(_materialOffsets, 0, no, 0, _materialOffsets.Length); BitConverter.TryWriteBytes(no.AsSpan(_materialOffsets.Length), AddString(name));
+        _materialOffsets = no; MaterialNames.Add(name); SetMH16(10, (ushort)MaterialNames.Count); _hdrMaterialCount = (ushort)MaterialNames.Count; Dirty = true; return MaterialNames.Count - 1;
+    }
+
+    /// <summary>0.4.4: gives a material's place another name; every other one stays where it is.</summary>
+    public void RenameMaterial(int i, string name)
+    {
+        if (MaterialNames[i] == name) return; BitConverter.TryWriteBytes(_materialOffsets.AsSpan(4 * i), AddString(name)); MaterialNames[i] = name; Dirty = true;
     }
 
     /// <summary>0.1.29: every sub-part of the mesh has the attribute (atr_kam on a hair's part: hidden under hats). False for a
@@ -906,6 +940,19 @@ public sealed class MdlFile
         return res;
     }
 
+    /// <summary>The same where they lie, not copied (empty: none to read).</summary>
+    public ReadOnlySpan<ushort> IndicesOf(int mesh)
+    {
+        int l = LodOf(mesh); return l < 0 ? default : System.Runtime.InteropServices.MemoryMarshal.Cast<byte, ushort>(Data.AsSpan((int)(IndexOffset[l] - _headerEnd + Meshes[mesh].StartIndex * 2), (int)Meshes[mesh].IndexCount * 2));
+    }
+
+    /// <summary>Where a mesh's corners, and one kind of its points' numbers, are in the data.</summary>
+    internal IEnumerable<(long at, long length)> Where(int mesh, VUsage u)
+    {
+        int l = LodOf(mesh); if (l < 0) yield break; var me = Meshes[mesh]; yield return (IndexOffset[l] - _headerEnd + me.StartIndex * 2L, me.IndexCount * 2L);
+        if (Element(mesh, u) is { } e) yield return (VertexOffset[l] - _headerEnd + me.VertexBufferOffset[e.Stream], (long)me.Stride[e.Stream] * me.VertexCount);
+    }
+
     /// <summary>0.2.1: writes a mesh's triangle indices back (the same number of them).</summary>
     public void WriteIndices(int mesh, ushort[] idx)
     {
@@ -921,196 +968,6 @@ public sealed class MdlFile
     public IEnumerable<string> AttributesOf(uint mask)
     {
         for (int b = 0; b < AttributeNames.Count && b < 32; b++) if ((mask >> b & 1) != 0) yield return AttributeNames[b];
-    }
-
-    /// <summary>0.2.1: adds a copy of part of another model's mesh (from its first level of detail) to this model's first
-    /// level of detail: the triangles `keepTri` accepts (all when null) and the vertices they use, with the mesh's own
-    /// vertex layout, material and bones, as one part carrying the attributes given. Returns the new mesh's number;
-    /// -1 with the reason when it can't be done (nothing is changed then).</summary>
-    public int AppendMesh(MdlFile src, int srcMesh, Func<int, bool>? keepTri, IEnumerable<string>? attributes, out string why, string? material = null)
-    {
-        if (!CanRebuildData(out why)) return -1;
-        if (Version != src.Version) { why = "the two models are different file versions"; return -1; }
-        if (Decls.Count != Meshes.Count || src.Decls.Count != src.Meshes.Count) { why = "an unusual vertex layout list"; return -1; }
-        if (srcMesh < 0 || srcMesh >= src.Meshes.Count || src.LodOf(srcMesh) != 0) { why = "the part to add isn't in the other model's first level of detail"; return -1; }
-        var sm = src.Meshes[srcMesh];
-        var sidx = src.ReadIndices(srcMesh);
-        var map = new Dictionary<int, int>();
-        var order = new List<int>();
-        var nidx = new List<ushort>();
-        for (int k = 0; k + 2 < sidx.Length; k += 3)
-        {
-            if (keepTri != null && !keepTri(k / 3)) continue;
-            if (sidx[k] == sidx[k + 1] || sidx[k + 1] == sidx[k + 2] || sidx[k] == sidx[k + 2]) continue;
-            for (int j = 0; j < 3; j++)
-            {
-                int v = sidx[k + j];
-                if (!map.TryGetValue(v, out int nv)) { nv = order.Count; map[v] = nv; order.Add(v); }
-                nidx.Add((ushort)nv);
-            }
-        }
-        if (nidx.Count == 0) { why = "there is nothing to add"; return -1; }
-        var stable = sm.BoneTableIndex < src.BoneTables.Count ? src.BoneTables[sm.BoneTableIndex] : new List<ushort>();
-        if (Version == V5 && stable.Count > 64) { why = "too many bones for this file version"; return -1; }
-        if (AttributeNames.Count + (attributes?.Count(a => !AttributeNames.Contains(a)) ?? 0) > 32) { why = "this model already has 32 attributes"; return -1; }
-
-        // only the bones the copied vertices really use come along (their slot numbers are rewritten below)
-        int srcBase = (int)(src.VertexOffset[0] - src._headerEnd);
-        var bie = sm.Elements.Find(e => e.Usage == (byte)VUsage.BlendIndices);
-        var bwe = sm.Elements.Find(e => e.Usage == (byte)VUsage.BlendWeights);
-        Dictionary<int, int>? slotMap = null;
-        var usedSlots = Enumerable.Range(0, stable.Count).ToList();
-        bool bytes = bie != null && bwe != null && bie.Type is 5 or 8 or 16 or 17 && bwe!.Type is 5 or 8 or 16 or 17;
-        int inf = bytes ? Math.Min(TypeSize(bie!.Type), TypeSize(bwe!.Type)) : 0;
-        if (bytes)
-        {
-            slotMap = new Dictionary<int, int>();
-            usedSlots = new List<int>();
-            foreach (int v in order)
-            {
-                int ib = srcBase + (int)sm.VertexBufferOffset[bie!.Stream] + v * sm.Stride[bie.Stream] + bie.Offset;
-                int wb = srcBase + (int)sm.VertexBufferOffset[bwe!.Stream] + v * sm.Stride[bwe.Stream] + bwe.Offset;
-                for (int q = 0; q < inf; q++)
-                {
-                    int slot = src.Data[ib + q];
-                    if (src.Data[wb + q] == 0 || slot >= stable.Count || slotMap.ContainsKey(slot)) continue;
-                    slotMap[slot] = usedSlots.Count; usedSlots.Add(slot);
-                }
-            }
-            if (usedSlots.Count == 0) { slotMap = null; usedSlots = Enumerable.Range(0, stable.Count).ToList(); }
-        }
-
-        // from here on the model changes
-        var ntable = new List<ushort>();
-        foreach (int slot in usedSlots) ntable.Add((ushort)AddBone(src.BoneNames[stable[slot]]));
-        string mat = material ?? (sm.MaterialIndex < src.MaterialNames.Count ? src.MaterialNames[sm.MaterialIndex] : "");
-        int matIndex = MaterialNames.IndexOf(mat);
-        if (matIndex < 0)
-        {
-            uint off = AddString(mat);
-            var no = new byte[_materialOffsets.Length + 4];
-            Buffer.BlockCopy(_materialOffsets, 0, no, 0, _materialOffsets.Length);
-            BitConverter.TryWriteBytes(no.AsSpan(_materialOffsets.Length), off);
-            _materialOffsets = no;
-            MaterialNames.Add(mat);
-            matIndex = MaterialNames.Count - 1;
-            SetMH16(10, (ushort)MaterialNames.Count);
-            _hdrMaterialCount = (ushort)MaterialNames.Count;
-        }
-        uint mask = 0;
-        foreach (var a in attributes ?? Array.Empty<string>()) mask |= 1u << AddAttribute(a);
-
-        var nm = new MdlMesh
-        {
-            VertexCount = (ushort)order.Count, Pad = sm.Pad, IndexCount = (uint)nidx.Count, MaterialIndex = (ushort)matIndex,
-            SubMeshIndex = (ushort)Submeshes.Count, SubMeshCount = 1, BoneTableIndex = (ushort)BoneTables.Count,
-            Stride = (byte[])sm.Stride.Clone(), StreamCount = sm.StreamCount, Elements = sm.Elements.Select(e => e.Clone()).ToList(),
-        };
-        var streams = new byte[3][];
-        for (int st = 0; st < 3; st++)
-        {
-            int stride = sm.Stride[st];
-            if (stride == 0) continue;
-            var buf = new byte[order.Count * stride];
-            for (int i = 0; i < order.Count; i++)
-                Buffer.BlockCopy(src.Data, srcBase + (int)sm.VertexBufferOffset[st] + order[i] * stride, buf, i * stride, stride);
-            if (slotMap != null && bie!.Stream == st)
-                for (int i = 0; i < order.Count; i++)
-                    for (int q = 0; q < inf; q++)
-                    {
-                        int at2 = i * stride + bie.Offset + q;
-                        buf[at2] = (byte)(slotMap.TryGetValue(buf[at2], out int ns) ? ns : 0);
-                    }
-            streams[st] = buf;
-        }
-
-        // the data laid out again: the new vertices after level 0's own, the new triangles after its own
-        var data = new MemoryStream();
-        uint headerEnd = (uint)_headerEnd;
-        var vOff = new uint[3]; var iOff = new uint[3]; var vSize = new uint[3]; var iSize = new uint[3];
-        for (int l = 0; l < LodCount; l++)
-        {
-            vOff[l] = headerEnd + (uint)data.Length;
-            data.Write(Data, (int)(VertexOffset[l] - _headerEnd), (int)VertexBufferSize[l]);
-            uint vb = VertexBufferSize[l];
-            if (l == 0)
-            {
-                for (int st = 0; st < 3; st++)
-                {
-                    if (streams[st] == null) continue;
-                    nm.VertexBufferOffset[st] = vb;
-                    data.Write(streams[st]);
-                    vb += (uint)streams[st].Length;
-                }
-                while (vb % 8 != 0) { data.WriteByte(0); vb++; }
-            }
-            vSize[l] = vb;
-            iOff[l] = headerEnd + (uint)data.Length;
-            data.Write(Data, (int)(IndexOffset[l] - _headerEnd), (int)IndexBufferSize[l]);
-            uint ib = IndexBufferSize[l];
-            if (l == 0)
-            {
-                while (ib % 16 != 0) { data.WriteByte(0); ib++; }
-                nm.StartIndex = ib / 2;
-                foreach (var x in nidx) { data.WriteByte((byte)(x & 0xFF)); data.WriteByte((byte)(x >> 8)); }
-                ib += (uint)nidx.Count * 2;
-                while (ib % 16 != 0) { data.WriteByte(0); ib++; }
-            }
-            iSize[l] = ib;
-        }
-        uint end = headerEnd + (uint)data.Length;
-        for (int l = 0; l < 3; l++)
-        {
-            if (l < LodCount)
-            {
-                if (Lods[l].EdgeGeometryDataOffset == IndexOffset[l]) Lods[l].EdgeGeometryDataOffset = iOff[l];
-                Lods[l].VertexBufferSize = vSize[l];
-                Lods[l].IndexBufferSize = iSize[l];
-                if (Lods[l].VertexDataOffset != 0) Lods[l].VertexDataOffset = vOff[l];
-                if (Lods[l].IndexDataOffset != 0) Lods[l].IndexDataOffset = iOff[l];
-                VertexOffset[l] = vOff[l]; IndexOffset[l] = iOff[l]; VertexBufferSize[l] = vSize[l]; IndexBufferSize[l] = iSize[l];
-            }
-            else
-            {
-                if (VertexOffset[l] != 0) VertexOffset[l] = end;
-                if (IndexOffset[l] != 0) IndexOffset[l] = end;
-            }
-        }
-        Data = data.ToArray();
-
-        // the lists: the new mesh goes at the end of level 0's meshes, everything listed after it moves up one
-        int at = Lods[0].MeshIndex + Lods[0].MeshCount;
-        for (int l = 0; l < 3; l++)
-            foreach (int fo in new[] { 0, 12, 16, 20, 24 })
-            {
-                if (l == 0 && fo == 0) continue;
-                ushort v = BitConverter.ToUInt16(Lods[l].Raw, fo);
-                if (v >= at) BitConverter.TryWriteBytes(Lods[l].Raw.AsSpan(fo), (ushort)(v + 1));
-            }
-        BitConverter.TryWriteBytes(Lods[0].Raw.AsSpan(2), (ushort)(Lods[0].MeshCount + 1));
-        Meshes.Insert(at, nm);
-        Decls.Insert(at, nm.Elements.Select(e => e.Clone()).ToList());
-        var nd = new byte[_declRaw.Length + 136];
-        Buffer.BlockCopy(_declRaw, 0, nd, 0, at * 136);
-        Buffer.BlockCopy(src._declRaw, srcMesh * 136, nd, at * 136, 136);
-        Buffer.BlockCopy(_declRaw, at * 136, nd, (at + 1) * 136, _declRaw.Length - at * 136);
-        _declRaw = nd;
-        _declCount++;
-        // the part, with the bones it uses on the model's list
-        int mapCount = (_submeshBoneMap.Length - 4) / 2;
-        var nmap = new byte[_submeshBoneMap.Length + ntable.Count * 2];
-        Buffer.BlockCopy(_submeshBoneMap, 0, nmap, 0, _submeshBoneMap.Length);
-        for (int i = 0; i < ntable.Count; i++) BitConverter.TryWriteBytes(nmap.AsSpan(_submeshBoneMap.Length + 2 * i), ntable[i]);
-        BitConverter.TryWriteBytes(nmap.AsSpan(0), (uint)(nmap.Length - 4));
-        _submeshBoneMap = nmap;
-        Submeshes.Add(new MdlSubmesh { IndexOffset = nm.StartIndex, IndexCount = (uint)nidx.Count, AttributeMask = mask, BoneStart = (ushort)mapCount, BoneCount = (ushort)ntable.Count });
-        BoneTables.Add(ntable);
-        RecountTables();
-        SetMH16(4, (ushort)Meshes.Count);
-        SetMH16(8, (ushort)Submeshes.Count);
-        SetMH16(14, (ushort)BoneTables.Count);
-        Dirty = true;
-        return at;
     }
 
     public IEnumerable<int> LodMeshes(int lod)
@@ -1129,7 +986,7 @@ public sealed class MdlFile
             if (mesh < Lods[l].MeshIndex || mesh >= Lods[l].MeshIndex + Lods[l].MeshCount) continue;
             if (l < LodCount) return l;
             return VertexBufferSize[l] > 0 && VertexOffset[l] >= (uint)_headerEnd
-                && (long)VertexOffset[l] + VertexBufferSize[l] <= (long)_headerEnd + Data.Length ? l : -1;
+                && (long)VertexOffset[l] + VertexBufferSize[l] <= (long)_headerEnd + _dataLength ? l : -1;
         }
         return -1;
     }
@@ -1237,6 +1094,14 @@ public sealed class MdlFile
                 int at = sh.MeshStart[l] + k;
                 if (at < ShapeMeshes.Count) yield return (l, ShapeMeshes[at]);
             }
+    }
+
+    /// <summary>0.4.2: what a shape does to a mesh, corner by corner: {place in the mesh's triangle list: the point it's drawn at instead}.</summary>
+    public Dictionary<int, int> ShapeCorners(int shape, int mesh)
+    {
+        var res = new Dictionary<int, int>(); int lod = LodOf(mesh);
+        foreach (var (l, sm) in ShapeRuns(Shapes[shape])) if (l == lod && sm.MeshIndexOffset == Meshes[mesh].StartIndex) for (int k = 0; k < sm.ValueCount && sm.ValueOffset + k < ShapeValues.Count; k++) { var (at, v) = ShapeValues[(int)sm.ValueOffset + k]; res[at] = v; }
+        return res;
     }
 
     /// <summary>Which mesh of a LOD starts at this index offset.</summary>

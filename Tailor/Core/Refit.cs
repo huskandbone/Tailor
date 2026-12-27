@@ -235,7 +235,7 @@ public sealed class RefitField
         foreach (int mi in piece.LodMeshes(0))
         {
             var me = piece.Meshes[mi];
-            if (me.VertexCount == 0 || BodySurface.IsSkinMaterial(MatOf(piece, mi))) continue;
+            if (me.VertexCount == 0 || BodySurface.IsSkin(piece, mi)) continue;
             var pe = piece.Element(mi, VUsage.Position);
             if (pe == null) continue;
             int step = Math.Max(1, me.VertexCount / 1500);
@@ -254,7 +254,7 @@ public sealed class RefitField
 
     static IEnumerable<int> SkinMeshes(MdlFile m) => m.LodMeshes(0).Where(mi =>
         m.Meshes[mi].VertexCount > 0 && m.Element(mi, VUsage.Position) != null
-        && BodySurface.IsSkinMaterial(m.Meshes[mi].MaterialIndex < m.MaterialNames.Count ? m.MaterialNames[m.Meshes[mi].MaterialIndex] : ""));
+        && BodySurface.IsSkin(m, mi));
 
     static string MatOf(MdlFile m, int mi) => m.Meshes[mi].MaterialIndex < m.MaterialNames.Count ? m.MaterialNames[m.Meshes[mi].MaterialIndex] : "";
 
@@ -328,7 +328,7 @@ public sealed class RefitField
     public static RefitField Build(MdlFile from, MdlFile to, string key, MdlFile? toOther = null)
     {
         var f = new RefitField { Key = key };
-        f.Source.Add(from, "from", (_, mat, n) => n > 0 && BodySurface.IsSkinMaterial(mat));
+        f.Source.Add(from, "from", BodySurface.SkinOf(from));
         // skin tucked under other skin on the first body keeps its depth under it: it moves as the outer skin over it does
         var under = new bool[f.Source.P.Count];
         var fromMap = SkinMap.Of(from); var fromTucked = fromMap.Tucked();
@@ -336,7 +336,7 @@ public sealed class RefitField
         if (fromTucked.Count > 0)
         {
             var part = new BodySurface();
-            part.Add(from, "outer", (_, mat, n) => n > 0 && BodySurface.IsSkinMaterial(mat), (sl, t) => !fromTucked.Contains((0, sl, t)));
+            part.Add(from, "outer", BodySurface.SkinOf(from), (sl, t) => !fromTucked.Contains((0, sl, t)));
             var outer = new HashSet<int>(); foreach (var (a, b, c) in part.Tris) { outer.Add(a); outer.Add(b); outer.Add(c); }
             foreach (var (a, b, c) in f.Source.Tris) foreach (int i in new[] { a, b, c }) under[i] = !outer.Contains(i);
         }
@@ -394,19 +394,21 @@ public sealed class RefitField
         f.Move = move.ToArray(); f.ToNormal = tn.ToArray();
         f.Source.Build();
         if (f.Source.P.Count != f.Move.Length) throw new MdlException("refit: the skin's points didn't line up");
+        // 0.3.2: a point out of reach, or not a number, moves nothing near it (its move spread over the whole piece)
         f._lo = new Vector3(float.MaxValue);
-        foreach (var p in f.Source.P) f._lo = Vector3.Min(f._lo, p);
+        for (int i = 0; i < f.Move.Length; i++) { if (Reach.Ok(f.Source.P[i])) f._lo = Vector3.Min(f._lo, f.Source.P[i]); if (!Reach.Ok(f.Source.P[i]) || !Reach.Ok(f.Move[i])) f.Move[i] = Vector3.Zero; }
         f.Used = new bool[f.Source.P.Count];
         foreach (var (ta, tb, tc) in f.Source.Tris) { f.Used[ta] = true; f.Used[tb] = true; f.Used[tc] = true; }
         f._area = new float[f.Source.P.Count];
         foreach (var (ta, tb, tc) in f.Source.Tris)
         {
+            if (!Reach.Ok(f.Source.P[ta], f.Source.P[tb], f.Source.P[tc])) continue;
             float ar = Vector3.Cross(f.Source.P[tb] - f.Source.P[ta], f.Source.P[tc] - f.Source.P[ta]).Length() / 6f;
             f._area[ta] += ar; f._area[tb] += ar; f._area[tc] += ar;
         }
         for (int i = 0; i < f.Source.P.Count; i++)
         {
-            if (!f.Used[i]) continue;          // shape-key copies: not in the grid the cloth and the holes read from
+            if (!f.Used[i] || !Reach.Ok(f.Source.P[i])) continue;          // shape-key copies: not in the grid the cloth and the holes read from
             var c = f.CellOf(f.Source.P[i]);
             if (!f._grid.TryGetValue(c, out var l)) f._grid[c] = l = new List<int>();
             l.Add(i);
@@ -440,8 +442,8 @@ public sealed class RefitField
     {
         var tucked = map.Tucked();          // the second body's outer skin only: nothing is to land on a layer under it
         var target = new BodySurface();
-        target.Add(to, "to", (_, mat, n) => n > 0 && BodySurface.IsSkinMaterial(mat), (sl, t) => !tucked.Contains((0, sl, t)));
-        if (toOther != null) target.Add(toOther, "other", (_, mat, n) => n > 0 && BodySurface.IsSkinMaterial(mat), (sl, t) => !tucked.Contains((1, sl, t)));
+        target.Add(to, "to", BodySurface.SkinOf(to), (sl, t) => !tucked.Contains((0, sl, t)));
+        if (toOther != null) target.Add(toOther, "other", BodySurface.SkinOf(toOther), (sl, t) => !tucked.Contains((1, sl, t)));
         target.Build();
         Target = target;
         var hole = new HashSet<int>(holes);
@@ -500,7 +502,7 @@ public sealed class RefitField
         var got = new bool[holes.Count];
         System.Threading.Tasks.Parallel.For(0, holes.Count, h =>
         {
-            var p = Source.P[holes[h]];
+            var p = Source.P[holes[h]]; if (!Reach.Ok(p)) return;
             for (float r = 0.03f; r <= 0.5f; r *= 2)
             {
                 float r2 = r * r, inv = 1f / (0.25f * r2);
@@ -547,6 +549,7 @@ public sealed class RefitField
     /// follows one breast and its neighbour the other.</summary>
     public (Vector3 move, Quaternion turn) At(Vector3 p, bool skin)
     {
+        if (!Reach.Ok(p)) return (Vector3.Zero, Quaternion.Identity);
         var (d, tri, bar) = Source.NearestTri(p, 0.5f);
         if (tri < 0) return (Vector3.Zero, Quaternion.Identity);
         var (a, b, c) = Source.Tris[tri];
@@ -604,7 +607,7 @@ public sealed class RefitField
             var pe = m.Element(mi, VUsage.Position);
             int n = m.Meshes[mi].VertexCount;
             if (pe == null || n == 0) continue;
-            bool skin = BodySurface.IsSkinMaterial(MatOf(m, mi));
+            bool skin = BodySurface.IsSkin(m, mi);
             var pts = new Vector3[n];
             for (int v = 0; v < n; v++) pts[v] = V3(m.ReadVec(mi, pe, v));
             var mv = new Vector3[n]; var tq = new Quaternion[n];
@@ -613,15 +616,13 @@ public sealed class RefitField
                 var (a, b) = At(pts[v], skin);
                 mv[v] = a; tq[v] = b;
             });
-            if (!skin && BodySurface.IsBodyMaterial(MatOf(m, mi))) 
-            {
-                KeepOutside(pts, mv);       // the body's own bits (nails, jewellery)
-                if (IsJewellery(MatOf(m, mi))) Seat(m, mi, pts, mv);
-            }
+            if (!skin && (BodySurface.IsBodyMaterial(MatOf(m, mi)) || Jewels.Is(m, mi))) KeepOutside(pts, mv);       // the body's own bits (nails, jewellery)
             res[mi] = (mv, tq); at[mi] = pts;
         }
+        var jewels = Enumerable.Range(0, m.LodCount).SelectMany(l => m.LodMeshes(l)).Where(mi => res.ContainsKey(mi) && Jewels.Is(m, mi)).ToHashSet();
+        for (int l = 0; l < m.LodCount && jewels.Count > 0; l++) Seat(Jewels.Pieces(m, m.LodMeshes(l).Where(jewels.Contains)), res, ct);
         for (int l = 0; l < m.LodCount; l++) ClothOver(m, m.LodMeshes(l).Where(res.ContainsKey).ToList(), at, res, ct);
-        foreach (var (mi, (mv, tq)) in res) if (!BodySurface.IsSkinMaterial(MatOf(m, mi))) TurnWithFaces(m, mi, at[mi], mv, tq);
+        foreach (var (mi, (mv, tq)) in res) if (!jewels.Contains(mi) && !BodySurface.IsSkin(m, mi)) TurnWithFaces(m, mi, at[mi], mv, tq);
         return res;
     }
 
@@ -651,25 +652,20 @@ public sealed class RefitField
                 if (idx[k] < p.Length && idx[k + 1] < p.Length && idx[k + 2] < p.Length && idx[k] != idx[k + 1] && idx[k + 1] != idx[k + 2] && idx[k] != idx[k + 2]) t.Add((idx[k], idx[k + 1], idx[k + 2]));
             var moved = p.Select((x, v) => x + mv[v]).ToArray();
             var mat = MatOf(m, mi);
-            if (BodySurface.IsSkinMaterial(mat)) { Skin(was, p, nn, t); Skin(now, moved, nn.Select((x, v) => Vector3.Transform(x, tq[v])).ToArray(), t); continue; }
-            if (BodySurface.IsBodyMaterial(mat)) continue;
+            if (BodySurface.IsSkin(m, mi)) { Skin(was, p, nn, t); Skin(now, moved, nn.Select((x, v) => Vector3.Transform(x, tq[v])).ToArray(), t); continue; }
+            if (BodySurface.IsBodyMaterial(mat) || Jewels.Is(m, mi)) continue;
             int off = P.Count; from.Add((mi, off)); P0.AddRange(p); P.AddRange(moved); N.AddRange(nn.Select((x, v) => Vector3.Transform(x, tq[v])));
             tris.AddRange(t.Select(x => (off + x.a, off + x.b, off + x.c)));
         }
         if (tris.Count == 0) return;
         was.Build(); now.Build(); ct.ThrowIfCancellationRequested();
-        var room = new System.Collections.Concurrent.ConcurrentDictionary<(int, int, int), float>();
         float Room(int tri, Vector3 bar)
         {
-            var (a, b, c) = tris[tri];
-            return room.GetOrAdd((tri, (int)(bar.X * 16), (int)(bar.Y * 16)), _ =>
-            {
-                var q = P0[a] * bar.X + P0[b] * bar.Y + P0[c] * bar.Z;
-                var (d, _, on, sn) = was.NearestDetail(q, 0.05f);
-                if (d >= 0.049f) return RoomMost;
-                float g = Vector3.Dot(q - on, sn);
-                return g < -0.003f ? float.NaN : Math.Clamp(g, RoomLeast, RoomMost);        // made well inside the body (the far side of a collar): not looked at
-            });
+            var (a, b, c) = tris[tri]; var q = P0[a] * bar.X + P0[b] * bar.Y + P0[c] * bar.Z;
+            var (d, _, on, sn) = was.NearestDetail(q, 0.05f);
+            if (d >= 0.049f) return RoomMost;
+            float g = Vector3.Dot(q - on, sn);
+            return g < -0.003f ? float.NaN : Math.Clamp(g, RoomLeast, RoomMost);        // made well inside the body (the far side of a collar): not looked at
         }
         var sw = Times != null ? System.Diagnostics.Stopwatch.StartNew() : null; void T(string w) { if (sw != null) { lock (Times!) Times.Add((w, sw.ElapsedMilliseconds)); sw.Restart(); } }
         // neighbouring cloth moves alike first (the skin under it doesn't always: a crease, a seam of its texture)
@@ -699,7 +695,7 @@ public sealed class RefitField
     {
         int count = was.Count; var res = new Vector3[count]; if (reach < 0.001f) return res;
         var area = new float[count]; var n = new Vector3[count];
-        foreach (var (a, b, c) in tris) { float ar = Vector3.Cross(was[b] - was[a], was[c] - was[a]).Length() / 6; area[a] += ar; area[b] += ar; area[c] += ar; }
+        foreach (var (a, b, c) in tris) { if (!Reach.Ok(was[a], was[b], was[c])) continue; float ar = Vector3.Cross(was[b] - was[a], was[c] - was[a]).Length() / 6; area[a] += ar; area[b] += ar; area[c] += ar; }
         System.Threading.Tasks.Parallel.For(0, count, i => { var (d, _, _, sn) = skin.NearestDetail(was[i], 0.15f); n[i] = d < 0.149f ? sn : Vector3.Zero; });
         float cell = reach / 2; var grid = new Dictionary<(int, int, int), List<int>>();
         (int, int, int) C(Vector3 p) => ((int)MathF.Floor(p.X / cell), (int)MathF.Floor(p.Y / cell), (int)MathF.Floor(p.Z / cell));
@@ -776,78 +772,99 @@ public sealed class RefitField
         }
     }
 
-    /// <summary>0.2.78: jewellery that goes through the skin (a body's piercings), by its material's name.</summary>
-    static bool IsJewellery(string mat) => new[] { "piercing", "dermal", "wprc" }.Any(w => mat.Contains(w, StringComparison.OrdinalIgnoreCase));
-
     /// <summary>How deep in the skin the deepest of a stud goes (as Neolithe's).</summary>
     const float Sunk = 0.0006f;
 
-    /// <summary>0.2.78: each stud, ring or bar of a body's piercings moves and turns whole, and lies as deep in the new skin as it
-    /// did in the old one (moved point by point it bent, and was pushed out to lie on the skin).</summary>
-    void Seat(MdlFile m, int mi, Vector3[] pts, Vector3[] mv)
+    /// <summary>0.2.78: each piece of jewellery moves and turns whole, and lies as deep in the new skin as it did in the old one (moved point by
+    /// point it bent, and was pushed out to lie on the skin). 0.4.0: a piece is all its parts together, whatever they're made of, and a dangle goes
+    /// where the piece it hangs from goes.</summary>
+    void Seat(List<Jewels.Whole> pieces, Dictionary<int, (Vector3[] move, Quaternion[] turn)> res, CancellationToken ct)
     {
-        if (Target == null || Target.Empty || Source.Empty) return;
-        var idx = m.ReadIndices(mi); var tris = new List<(int, int, int)>();
-        for (int k = 0; k + 2 < idx.Length; k += 3)
-            if (idx[k] < pts.Length && idx[k + 1] < pts.Length && idx[k + 2] < pts.Length && idx[k] != idx[k + 1] && idx[k + 1] != idx[k + 2] && idx[k] != idx[k + 2]) tris.Add((idx[k], idx[k + 1], idx[k + 2]));
-        var bits = HardBits.Together(HardBits.Find(pts, tris, flat: true), pts, 0.0015f);
-        System.Threading.Tasks.Parallel.ForEach(bits, b =>
+        if (Target == null || Target.Empty || Source.Empty || pieces.Count == 0) return;
+        var hangs = Jewels.HangsFrom(pieces, Source); var how = new HardBits.Rigid[pieces.Count];
+        System.Threading.Tasks.Parallel.For(0, pieces.Count, new System.Threading.Tasks.ParallelOptions { CancellationToken = ct }, i =>
         {
-            float Depth(BodySurface s, Vector3 p, out Vector3 at, out Vector3 n)
-            {
-                var (d, _, a, nn) = s.NearestDetail(p, 0.05f); at = a; n = nn;
-                return d >= 0.049f ? float.NaN : Vector3.Dot(p - a, nn);
-            }
-            static float Low(float[] d) { var s = (float[])d.Clone(); Array.Sort(s); return s[s.Length / 20]; }
-            int beside = 0; var was = new Vector3[b.Length]; var to = new Vector3[b.Length]; var deep = new float[b.Length];
-            for (int i = 0; i < b.Length; i++)
-            {
-                was[i] = pts[b[i]]; to[i] = was[i] + At(was[i], false).move;
-                deep[i] = Depth(Source, was[i], out var on, out _);
-                if ((was[i] - on).Length() > MathF.Abs(deep[i]) + 0.003f) beside++;        // past the skin's edge: how deep it is can't be told
-                if (float.IsNaN(deep[i]) || float.IsNaN(Depth(Target, to[i], out _, out _))) return;        // not on the body: as it moved
-            }
-            to = HardBits.Whole(was, to);
-            // made floating over the skin, or over a bra with no skin under it: moved whole, then in or out until it's as deep as a stud goes
-            if (deep.Min() > 0 || beside * 4 > b.Length)
-            {
-                for (int it = 0; it < 6; it++)
-                {
-                    var g = new float[to.Length]; var way = Vector3.Zero;
-                    for (int i = 0; i < to.Length; i++) { g[i] = Depth(Target, to[i], out _, out var n); if (float.IsNaN(g[i])) return; way += n; }
-                    float by = -Sunk - Low(g); if (way.LengthSquared() < 1e-6f || MathF.Abs(by) < 0.00005f) break;
-                    way = Vector3.Normalize(way) * by; for (int i = 0; i < to.Length; i++) to[i] += way;
-                }
-                for (int i = 0; i < b.Length; i++) mv[b[i]] = to[i] - was[i];
-                return;
-            }
-            // every point in or out along the skin to the depth it had, and whole again, until it lies as it did: from the turn the
-            // skin's points give, and from the way the skin faces over the whole bit (a nipple's points alone can tip it) - the better one
-            (Vector3[] at, float off) Lay(Vector3[] p)
-            {
-                float off = float.MaxValue; var at = p;
-                for (int it = 0; it < 12; it++)
-                {
-                    float most = 0, sum = 0; var want = new Vector3[p.Length];
-                    for (int i = 0; i < p.Length; i++)
-                    {
-                        float g = Depth(Target, p[i], out _, out var n); if (float.IsNaN(g)) return (at, off);
-                        want[i] = p[i] + n * (deep[i] - g); sum += (deep[i] - g) * (deep[i] - g);
-                    }
-                    if (sum < off) { off = sum; at = p; }
-                    var next = HardBits.Whole(was, want);
-                    for (int i = 0; i < p.Length; i++) most = MathF.Max(most, (next[i] - p[i]).Length());
-                    if (most < 0.00005f) break;
-                    p = next;
-                }
-                return (at, off);
-            }
-            Vector3 c0 = Vector3.Zero, c1 = Vector3.Zero; for (int i = 0; i < was.Length; i++) { c0 += was[i]; c1 += to[i]; } c0 /= was.Length; c1 /= was.Length;
-            Vector3 Faces(BodySurface s, Vector3[] p) { var w = Vector3.Zero; foreach (var q in p) { Depth(s, q, out _, out var n); w += n; } return w; }
-            var faced = Turn(Faces(Source, was), Faces(Target, to)); var level = new Vector3[was.Length]; for (int i = 0; i < was.Length; i++) level[i] = c1 + Vector3.Transform(was[i] - c0, faced);
-            var one = Lay(to); var two = Lay(level); to = one.off <= two.off ? one.at : two.at;
-            for (int i = 0; i < b.Length; i++) mv[b[i]] = to[i] - was[i];
+            if (hangs[i] >= 0) return;
+            var w = pieces[i]; how[i] = HardBits.Fit(w.P, SeatOne(w, w.At.Select((a, k) => w.P[k] + res[a.mesh].move[a.v]).ToArray()));
         });
+        for (int i = 0; i < pieces.Count; i++) if (hangs[i] >= 0) how[i] = Hang(pieces[i], pieces[hangs[i]], how[hangs[i]]);
+        for (int i = 0; i < pieces.Count; i++)
+            for (int k = 0; k < pieces[i].P.Count; k++)
+            {
+                var (mi, v) = pieces[i].At[k]; res[mi].move[v] = how[i].At(pieces[i].P[k]) - pieces[i].P[k]; res[mi].turn[v] = how[i].Turn;
+            }
+    }
+
+    /// <summary>A dangle goes along with what it hangs from; where the new skin is in its way, it swings out round the spot it hangs on.</summary>
+    HardBits.Rigid Hang(Jewels.Whole w, Jewels.Whole from, HardBits.Rigid t)
+    {
+        static float Deepest(BodySurface s, IEnumerable<Vector3> p) => p.Select(q => Jewels.Depth(s, q, out _, out _)).Where(d => !float.IsNaN(d)).DefaultIfEmpty(1).Min();
+        float room = MathF.Min(0, Deepest(Source, w.P)) - 0.0003f; if (Deepest(Target!, w.P.Select(t.At)) >= room) return t;
+        Jewels.Gap(w.P, from.P, 0.0025f, out var on); var hook = t.At(on); Jewels.Depth(Target!, hook, out _, out var way);
+        var axis = Vector3.Cross(way, Vector3.UnitY); if (axis.LengthSquared() < 1e-6f) return t; axis = Vector3.Normalize(axis);
+        for (int deg = 1; deg <= 45; deg++)
+            foreach (int sign in new[] { 1, -1 })
+            {
+                var q = Quaternion.CreateFromAxisAngle(axis, sign * deg * MathF.PI / 180); var middle = t.To;
+                var swung = new HardBits.Rigid(t.From, Quaternion.Normalize(q * t.Turn), hook + Vector3.Transform(middle - hook, q));
+                if (Deepest(Target!, w.P.Select(swung.At)) >= room) return swung;
+            }
+        return t;
+    }
+
+    /// <summary>Where a piece's points go, as one: to is where the skin round them went.</summary>
+    Vector3[] SeatOne(Jewels.Whole w, Vector3[] to)
+    {
+        var pts = w.P;
+        static float Depth(BodySurface s, Vector3 p, out Vector3 at, out Vector3 n) => Jewels.Depth(s, p, out at, out n);
+        static float Low(float[] d) { var s = (float[])d.Clone(); Array.Sort(s); return s[s.Length / 20]; }
+        int beside = 0; var was = pts.ToArray(); var deep = new float[was.Length];
+        for (int i = 0; i < was.Length; i++)
+        {
+            deep[i] = Depth(Source, was[i], out var on, out _);
+            if ((was[i] - on).Length() > MathF.Abs(deep[i]) + 0.003f) beside++;        // past the skin's edge: how deep it is can't be told
+            if (float.IsNaN(deep[i]) || float.IsNaN(Depth(Target!, to[i], out _, out _))) return HardBits.Whole(was, to);        // not on the body: as it moved, but whole
+        }
+        for (int i = 0; i < was.Length; i++) to[i] = was[i] + At(was[i], false).move;
+        to = HardBits.Whole(was, to);
+        // made floating over the skin, or over a bra with no skin under it: moved whole, then in or out until it's as deep as a stud goes
+        // (a piece Tailor put on stays as far from the skin as it was put)
+        if (deep.Min() > 0 && !w.Marked || beside * 4 > was.Length)
+        {
+            for (int it = 0; it < 6; it++)
+            {
+                var g = new float[to.Length]; var way = Vector3.Zero;
+                for (int i = 0; i < to.Length; i++) { g[i] = Depth(Target!, to[i], out _, out var n); if (float.IsNaN(g[i])) return to; way += n; }
+                float by = -Sunk - Low(g); if (way.LengthSquared() < 1e-6f || MathF.Abs(by) < 0.00005f) break;
+                way = Vector3.Normalize(way) * by; for (int i = 0; i < to.Length; i++) to[i] += way;
+            }
+            return to;
+        }
+        // every point in or out along the skin to the depth it had, and whole again, until it lies as it did: from the turn the
+        // skin's points give, and from the way the skin faces over the whole bit (a nipple's points alone can tip it) - the better one
+        (Vector3[] at, float off) Lay(Vector3[] p)
+        {
+            float off = float.MaxValue; var at = p;
+            for (int it = 0; it < 12; it++)
+            {
+                float most = 0, sum = 0; var want = new Vector3[p.Length];
+                for (int i = 0; i < p.Length; i++)
+                {
+                    float g = Depth(Target!, p[i], out _, out var n); if (float.IsNaN(g)) return (at, off);
+                    want[i] = p[i] + n * (deep[i] - g); sum += (deep[i] - g) * (deep[i] - g);
+                }
+                if (sum < off) { off = sum; at = p; }
+                var next = HardBits.Whole(was, want);
+                for (int i = 0; i < p.Length; i++) most = MathF.Max(most, (next[i] - p[i]).Length());
+                if (most < 0.00005f) break;
+                p = next;
+            }
+            return (at, off);
+        }
+        Vector3 c0 = Vector3.Zero, c1 = Vector3.Zero; for (int i = 0; i < was.Length; i++) { c0 += was[i]; c1 += to[i]; } c0 /= was.Length; c1 /= was.Length;
+        Vector3 Faces(BodySurface s, Vector3[] p) { var f = Vector3.Zero; foreach (var q in p) { Depth(s, q, out _, out var n); f += n; } return f; }
+        var faced = Turn(Faces(Source, was), Faces(Target!, to)); var level = new Vector3[was.Length]; for (int i = 0; i < was.Length; i++) level[i] = c1 + Vector3.Transform(was[i] - c0, faced);
+        var one = Lay(to); var two = Lay(level); return one.off <= two.off ? one.at : two.at;
     }
 
     /// <summary>0.2.6: after the move, cloth that sat outside the first body and now dips into the second (a fuller shoulder or
@@ -933,7 +950,7 @@ public sealed class RefitField
         if (surf == null)
         {
             surf = new BodySurface();
-            surf.Add(shape, "shape", (_, mat, n) => n > 0 && BodySurface.IsSkinMaterial(mat));
+            surf.Add(shape, "shape", BodySurface.SkinOf(shape));
             surf.Build();
         }
         if (surf.Empty) return (double.MaxValue, "cloth");
@@ -975,24 +992,27 @@ public sealed class SkinMap
 {
     readonly List<Vector2> _ua = new(), _ub = new(), _uc = new();
     readonly List<Vector3> _pa = new(), _pb = new(), _pc = new(), _na = new(), _nb = new(), _nc = new();
-    readonly Dictionary<(int, int), List<int>> _cells = new();
+    readonly Dictionary<(int, int), (int first, int last)> _cells = new(); readonly List<(int tri, int next)> _inCell = new();      // a cell: its row of triangles, in their order
     const float Cell = 1f / 256f;
     public int Triangles => _ua.Count;
     readonly List<(int model, int slot, int tri)> _from = new();
-    bool[] _tucked = Array.Empty<bool>();
+    bool[] _tucked = Array.Empty<bool>(); int _known;
     (int model, int slot, int tri) _now = (-1, -1, -1);
     readonly List<string> _variant = new();      // per triangle: the version switches its part hangs on ("atr_dv_a"), "" for none
     string _nowVariant = "";
 
     /// <summary>The version switches (atr_dv_a and the like) of the part a mesh's triangle is in: two parts on different ones are
     /// versions of one another, never both shown (Neolithe's two calves), so neither is under the other.</summary>
-    static string VariantOf(MdlFile m, int mi, int firstIndex)
+    /// <param name="until">The first of the mesh's corners from which on it may be another.</param>
+    static string VariantOf(MdlFile m, int mi, int firstIndex, out int until)
     {
+        until = int.MaxValue;
         var me = m.Meshes[mi]; var names = new List<string>();
         for (int k = me.SubMeshIndex; k < me.SubMeshIndex + me.SubMeshCount && k < m.Submeshes.Count; k++)
         {
             var sm = m.Submeshes[k];
             uint at = me.StartIndex + (uint)firstIndex;
+            foreach (uint end in new[] { sm.IndexOffset, sm.IndexOffset + sm.IndexCount }) if (end > at) until = (int)Math.Min(until, end - me.StartIndex);
             if (at < sm.IndexOffset || at >= sm.IndexOffset + sm.IndexCount) continue;
             for (int b = 0; b < 32 && b < m.AttributeNames.Count; b++)
                 if ((sm.AttributeMask & (1u << b)) != 0 && Switch.IsMatch(m.AttributeNames[b])) names.Add(m.AttributeNames[b]);
@@ -1007,21 +1027,22 @@ public sealed class SkinMap
     public HashSet<(int model, int slot, int tri)> Tucked()
     {
         var res = new HashSet<(int, int, int)>();
-        for (int t = 0; t < _tucked.Length; t++) if (_tucked[t]) res.Add(_from[t]);
+        for (int t = 0; t < _known; t++) if (_tucked[t]) res.Add(_from[t]);
         return res;
     }
 
     /// <summary>How deep under the outer skin a tucked layer is looked for.</summary>
     public const float TuckDepth = 0.02f;
 
-    void FindTucked()
+    void FindTucked(bool alone)
     {
-        _tucked = new bool[_ua.Count];
-        System.Threading.Tasks.Parallel.For(0, _ua.Count, t =>
+        _known = _ua.Count; if (_tucked.Length < _known) _tucked = new bool[_known]; if (alone) { for (int t = 0; t < _known; t++) Look(t); return; }
+        System.Threading.Tasks.Parallel.For(0, _known, Look);
+        void Look(int t)
         {
             // its middle and a spot toward each corner: one at the layer's edge is only partly covered
             _tucked[t] = Covered(t, 1 / 3f, 1 / 3f, 1 / 3f) || Covered(t, 0.8f, 0.1f, 0.1f) || Covered(t, 0.1f, 0.8f, 0.1f) || Covered(t, 0.1f, 0.1f, 0.8f);
-        });
+        }
     }
 
     /// <summary>Whether other skin wearing the same spot of the texture lies straight over this spot of triangle t.</summary>
@@ -1030,9 +1051,9 @@ public sealed class SkinMap
         var uv = _ua[t] * a + _ub[t] * b + _uc[t] * c;
         if (!_cells.TryGetValue(CellOf(uv), out var here)) return false;
         var p = _pa[t] * a + _pb[t] * b + _pc[t] * c; var n = Norm(_na[t] * a + _nb[t] * b + _nc[t] * c);
-        foreach (int o in here)
+        for (int e = here.first; e >= 0; e = _inCell[e].next)
         {
-            if (o == t || !Bary(o, uv, out float w0, out float w1, out float w2) || w0 < 0 || w1 < 0 || w2 < 0) continue;
+            int o = _inCell[e].tri; if (o == t || !Bary(o, uv, out float w0, out float w1, out float w2) || w0 < 0 || w1 < 0 || w2 < 0) continue;
             var d = _pa[o] * w0 + _pb[o] * w1 + _pc[o] * w2 - p; float len = d.Length();
             if (len < 0.0005f || len > TuckDepth) continue;
             if (_variant[t].Length > 0 && _variant[o].Length > 0 && _variant[t] != _variant[o]) continue;
@@ -1045,9 +1066,14 @@ public sealed class SkinMap
 
     static (int, int) CellOf(Vector2 u) => ((int)MathF.Floor(u.X / Cell), (int)MathF.Floor(u.Y / Cell));
 
-    public static SkinMap Of(params MdlFile[] models)
+    public static SkinMap Of(params MdlFile[] models) { var m = new SkinMap(); m.Fill(models, false); return m; }
+
+    Vector3[] _P = Array.Empty<Vector3>(), _N = Array.Empty<Vector3>(); Vector2[] _U = Array.Empty<Vector2>();
+    /// <summary>0.4.2: these models in place of what was in it: one map for one piece after another, with nothing new to make room for.</summary>
+    /// <param name="alone">On this thread only.</param>
+    public void Fill(MdlFile[] models, bool alone)
     {
-        var m = new SkinMap();
+        var m = this; _ua.Clear(); _ub.Clear(); _uc.Clear(); _pa.Clear(); _pb.Clear(); _pc.Clear(); _na.Clear(); _nb.Clear(); _nc.Clear(); _from.Clear(); _variant.Clear(); _cells.Clear(); _inCell.Clear(); _known = 0;
         for (int model = 0; model < models.Length; model++)
         {
             var mdl = models[model]; int slot = -1;
@@ -1055,11 +1081,10 @@ public sealed class SkinMap
             {
                 slot++;
                 var me = mdl.Meshes[mi];
-                string mat = me.MaterialIndex < mdl.MaterialNames.Count ? mdl.MaterialNames[me.MaterialIndex] : "";
-                if (me.VertexCount == 0 || !BodySurface.IsSkinMaterial(mat)) continue;
+                if (me.VertexCount == 0 || !BodySurface.IsSkin(mdl, mi)) continue;
                 var pe = mdl.Element(mi, VUsage.Position); var ue = mdl.Element(mi, VUsage.UV); var ne = mdl.Element(mi, VUsage.Normal);
                 if (pe == null || ue == null) continue;
-                var P = new Vector3[me.VertexCount]; var U = new Vector2[me.VertexCount]; var N = new Vector3[me.VertexCount];
+                int count = me.VertexCount; if (_P.Length < count) { _P = new Vector3[count]; _U = new Vector2[count]; _N = new Vector3[count]; } var P = _P; var U = _U; var N = _N;
                 for (int v = 0; v < me.VertexCount; v++)
                 {
                     var p = mdl.ReadVec(mi, pe, v); P[v] = new Vector3(p.X, p.Y, p.Z);
@@ -1072,23 +1097,24 @@ public sealed class SkinMap
                     }
                     else N[v] = Vector3.UnitY;
                 }
-                var idx = mdl.ReadIndices(mi);
+                var idx = mdl.IndicesOf(mi); int same = 0;
                 for (int t = 0; t + 2 < idx.Length; t += 3)
                 {
                     int a = idx[t], b = idx[t + 1], c = idx[t + 2];
-                    if (a >= P.Length || b >= P.Length || c >= P.Length) continue;
-                    m._now = (model, slot, t / 3); m._nowVariant = VariantOf(mdl, mi, t);
+                    if (t >= same || t == 0) m._nowVariant = VariantOf(mdl, mi, t, out same);
+                    if (a >= count || b >= count || c >= count) continue;
+                    m._now = (model, slot, t / 3);
                     m.Add(U[a], U[b], U[c], P[a], P[b], P[c], N[a], N[b], N[c]);
                 }
             }
         }
-        m.FindTucked();
-        return m;
+        FindTucked(alone);
     }
 
     public void Add(Vector2 ua, Vector2 ub, Vector2 uc, Vector3 pa, Vector3 pb, Vector3 pc, Vector3 na, Vector3 nb, Vector3 nc)
     {
         float area = (ub.X - ua.X) * (uc.Y - ua.Y) - (uc.X - ua.X) * (ub.Y - ua.Y);
+        if (!(ua.Length() < 1e6f && ub.Length() < 1e6f && uc.Length() < 1e6f)) return;      // 0.3.2: not a place on a texture
         if (MathF.Abs(area) < 1e-12f) return;       // no room on the texture: nothing can be looked up in it
         // a texture repeats: W25 keeps its skin one whole tile below TBSE's (v from -1 to 0, not 0 to 1) and shows the
         // very same picture. Every triangle is kept in the tile from 0 to 1, whole (by its middle - one that crosses the
@@ -1101,12 +1127,12 @@ public sealed class SkinMap
         _ua.Add(ua); _ub.Add(ub); _uc.Add(uc); _pa.Add(pa); _pb.Add(pb); _pc.Add(pc); _na.Add(na); _nb.Add(nb); _nc.Add(nc);
         var lo = Vector2.Min(ua, Vector2.Min(ub, uc)); var hi = Vector2.Max(ua, Vector2.Max(ub, uc));
         var (x0, y0) = CellOf(lo); var (x1, y1) = CellOf(hi);
-        if (x1 - x0 > 64 || y1 - y0 > 64) { x1 = Math.Min(x1, x0 + 64); y1 = Math.Min(y1, y0 + 64); }
+        if ((long)x1 - x0 > 64 || (long)y1 - y0 > 64) { x1 = Math.Min(x1, x0 + 64); y1 = Math.Min(y1, y0 + 64); }
         for (int x = x0; x <= x1; x++)
             for (int y = y0; y <= y1; y++)
             {
-                if (!_cells.TryGetValue((x, y), out var l)) _cells[(x, y)] = l = new List<int>();
-                l.Add(id);
+                ref var l = ref System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault(_cells, (x, y), out bool had);
+                _inCell.Add((id, -1)); int e = _inCell.Count - 1; if (had) { _inCell[l.last] = (_inCell[l.last].tri, e); l.last = e; } else l = (e, e);
             }
     }
 
@@ -1130,12 +1156,12 @@ public sealed class SkinMap
     {
         pos = default; normal = Vector3.UnitY;
         float best = float.MaxValue; bool found = false, tucked = false;      // the outer skin before any layer under it
-        bool Under(int t) => t < _tucked.Length && _tucked[t];
+        bool Under(int t) => t < _known && _tucked[t];
         var (cx, cy) = CellOf(uv);
         if (_cells.TryGetValue((cx, cy), out var here))
-            foreach (int t in here)
+            for (int e1 = here.first; e1 >= 0; e1 = _inCell[e1].next)
             {
-                if (!Bary(t, uv, out float w0, out float w1, out float w2)) continue;
+                int t = _inCell[e1].tri; if (!Bary(t, uv, out float w0, out float w1, out float w2)) continue;
                 const float e = -1e-4f;
                 if (w0 < e || w1 < e || w2 < e) continue;
                 var q = _pa[t] * w0 + _pb[t] * w1 + _pc[t] * w2;
@@ -1152,9 +1178,9 @@ public sealed class SkinMap
             for (int y = cy - 1; y <= cy + 1; y++)
             {
                 if (!_cells.TryGetValue((x, y), out var l)) continue;
-                foreach (int t in l)
+                for (int e1 = l.first; e1 >= 0; e1 = _inCell[e1].next)
                 {
-                    if (onlyUnder && Under(t)) continue;
+                    int t = _inCell[e1].tri; if (onlyUnder && Under(t)) continue;
                     var (w0, w1, w2) = Closest(t, uv);
                     float du = (_ua[t] * w0 + _ub[t] * w1 + _uc[t] * w2 - uv).LengthSquared();
                     if (du > Edge * Edge) continue;

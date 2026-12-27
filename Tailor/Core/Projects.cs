@@ -21,7 +21,28 @@ public sealed class ProjectAdd
     public string PickedFrom = "";       // 0.2.65: picked out of this added section (by its name)
     public bool OwnLook;                 // 0.2.66: an added hair section keeps its own material (else the base hair's)
     public string Piercing = "";         // 0.2.78: one of Neolithe's piercings (Piercings.Kind.Key)
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool Sway;      // 0.3.0: made to sway (AddedSway), and how much
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public float? SwayMuch;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public float[]? Match;      // 0.3.0: its look matched to the hair's: shading, highlights (0 to 1)
     public bool OnBaseBones;             // 0.2.67: an added hair section rides this hair's bones (else the ones it came with)
+    // 0.4.0: a whole piece of jewellery, on its own: its parts, the number of its mark, and (one of the body's) its spot and look or (your own) where it was put
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public List<ProjectBits>? Bits;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public int Jewel;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool Group;     // 0.4.4: a whole group of the body's (not there: a single piece, as 0.4.0 to 0.4.3 put them on)
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Spot, Look, ModName, PieceName;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public float[]? Place;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string[]? Tags;      // 0.4.2: the outfit's own names on it (its maker's switches)
+    /// <summary>How many parts of the model it is.</summary>
+    [JsonIgnore] public int Parts => Bits is { Count: > 0 } b ? b.Count : 1;
+}
+
+/// <summary>Triangles of one mesh of a piece.</summary>
+public sealed class ProjectBits
+{
+    public int Mesh; public int[] Tris = Array.Empty<int>();
+    // 0.4.4: the single piece of a group they are, and where that one was put
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Side;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public float[]? Place;
 }
 
 public sealed class ProjectCut { public float X, Y, Z, Radius; public bool Piece; }
@@ -45,24 +66,30 @@ public sealed class Project
     public List<int> MashOff = new();
     public List<ProjectAdd> Adds = new();
     public List<ProjectCut> Cuts = new();
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public EarCoverSettings? Ear;        // 0.3.0: the ear holes covered (null: not used)
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public List<AwayAdd>? Away;            // 0.3.2: added sections whose file isn't in the mods now, kept for when it is (null: none)
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public List<string>? JewelsOff;      // 0.4.0: jewellery an earlier save put on, taken off or put on again in another look (its marks)
     public string MashName = "";
     public string Note = "";             // 0.2.51: why an earlier copy was kept ("before Clear 12 strokes")
     [JsonIgnore] public bool FromHistory;
 
     public string Label => $"{Slot} - {ModName}";
-    public bool IsMashup => MashOff.Count > 0 || Cuts.Count > 0 || Adds.Any(a => !a.Picked && a.Section < 0 && a.Piercing.Length == 0);
+    public bool IsMashup => MashOff.Count > 0 || Cuts.Count > 0 || Adds.Any(a => !a.Picked && a.Section < 0 && a.Piercing.Length == 0 && a.Jewel == 0);
     public string Summary
     {
         get
         {
             var bits = new List<string>();
-            int added = Adds.Count(a => !a.Picked && a.Section < 0 && a.Piercing.Length == 0), pierced = Adds.Count(a => a.Piercing.Length > 0);
+            int added = Adds.Count(a => !a.Picked && a.Section < 0 && a.Piercing.Length == 0 && a.Jewel == 0), pierced = Adds.Count(a => a.Piercing.Length > 0 || a.Jewel > 0), off = JewelsOff?.Count(m => !Adds.Any(a => a.Jewel == Jewels.NumberOf(m))) ?? 0;
             if (MashOff.Count > 0) bits.Add($"{MashOff.Count} section(s) left out");
             if (added > 0) bits.Add($"{added} added");
             if (pierced > 0) bits.Add($"{pierced} piercing(s)");
+            if (off > 0) bits.Add($"{off} piercing(s) taken off");
+            if (Away is { Count: > 0 }) bits.Add($"{Away.Count} whose file is missing");
             if (Cuts.Count > 0) bits.Add($"{Cuts.Count} cut(s)");
             int parts = Adds.Count(a => a.Picked || a.Section >= 0);
             if (parts > 0) bits.Add($"{parts} part(s) of their own");
+            if (Ear is { On: true }) bits.Add("ear holes covered");
             if (Edit.Any) bits.Add("edits");
             if (Hair is { On: true }) bits.Add(Hair.Bones.Held && Hair.Bones.Game && !Hair.Bones.Manual ? "Held" : "hair bones");
             return bits.Count > 0 ? string.Join(", ", bits) : "no changes";
@@ -151,6 +178,9 @@ public sealed class ProjectStore
         catch { }
     }
 
+    /// <summary>0.3.2: kept as one of the project's earlier copies only; the project itself stays as it is.</summary>
+    public void WriteCopy(Project p) => KeepHistory(p, Path.GetFileNameWithoutExtension(FileName(p.Key)), true);
+
     /// <summary>0.2.51: earlier copies of a project, newest first (when, file, why).</summary>
     public List<(DateTime when, string file, string note)> History(string id)
     {
@@ -183,6 +213,23 @@ public sealed class ProjectStore
         if (!force && files.Count > 0 && (DateTime.UtcNow - files[0].LastWriteTimeUtc).TotalSeconds < 60) return;
         File.WriteAllText(Path.Combine(dir, DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fff") + ".json"), p.ToJson());
         foreach (var old in files.Skip(39)) { try { old.Delete(); } catch { } }
+    }
+
+    /// <summary>0.2.96: when each piece was last changed, whichever piece is open now. Closing or reopening one never sets it back.</summary>
+    readonly Dictionary<string, DateTime> _edited = new();
+    public void Edited(string modDir, string relPath, DateTime at)
+    {
+        string key = Project.KeyOf(modDir, relPath);
+        lock (_edited) if (!_edited.TryGetValue(key, out var had) || had < at) _edited[key] = at;
+    }
+
+    /// <summary>After a save that began at that time: the piece's project is done, unless the piece was changed since (that work
+    /// may be nowhere else). rest (0.3.2): some of its sections are away, so it stays, and says where it was saved.</summary>
+    public void Done(string modDir, string relPath, DateTime saveBegan, Project? rest = null)
+    {
+        lock (_edited) if (_edited.TryGetValue(Project.KeyOf(modDir, relPath), out var at) && at > saveBegan) return;
+        if (rest != null) { rest.SavedTo = saveBegan; rest.SavedWhere = rest.ModName; try { Write(rest); } catch { } return; }
+        if (For(modDir, relPath) is { } done) Remove(done.Id);
     }
 
     public void Remove(string id)

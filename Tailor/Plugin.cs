@@ -25,6 +25,7 @@ public sealed class Plugin : IDalamudPlugin
     [PluginService] internal static IObjectTable Objects { get; private set; } = null!;
     [PluginService] internal static IDataManager Data { get; private set; } = null!;
     [PluginService] internal static ITextureProvider Textures { get; private set; } = null!;
+    [PluginService] internal static IChatGui Chat { get; private set; } = null!;
     [PluginService] internal static IClientState ClientState { get; private set; } = null!;
 
     public Configuration Config;
@@ -122,10 +123,13 @@ public sealed class Plugin : IDalamudPlugin
         if (_startPending)
         {
             _startPending = false;
-            System.Threading.Tasks.Task.Run(() =>
+            // a second or two of work: on a thread that gives way to the game's own
+            new System.Threading.Thread(() =>
             {
-                try { WarmUp(); } catch (Exception e) { Log.Warning(e, "Tailor: warming up"); }
-            });
+                // 0.2.96: nothing may get out of here, the log's own complaint after Tailor has closed included: it would close the game
+                try { GetReady(); }
+                catch (Exception e) { try { if (!_closing) Log.Warning(e, "Tailor: warming up"); } catch { } }
+            }) { IsBackground = true, Priority = System.Threading.ThreadPriority.BelowNormal, Name = "Tailor: warming up" }.Start();
             try
             {
                 if (Config.BodyWorn || (Config.BodyModDir.Length > 0 && Config.BodyFiles.Count > 0)) LoadBody();
@@ -138,6 +142,7 @@ public sealed class Plugin : IDalamudPlugin
                 BodyStatus = "Couldn't load the body: " + e.Message;
             }
         }
+        LookForCutOff();
         // the body you're wearing needs you logged in and Penumbra up: try again every few seconds
         if (_bodyRetry && Config.BodyWorn && DateTime.UtcNow >= _bodyRetryAt)
         {
@@ -233,6 +238,7 @@ public sealed class Plugin : IDalamudPlugin
         string baseRace = female ? "c0201" : "c0101";
         if (!tries.Contains(baseRace)) tries.Add(baseRace);
         string own = Path.GetFullPath(ConfigDir).TrimEnd('\\', '/') + Path.DirectorySeparatorChar;
+        Dictionary<string, string>? names = null;      // asked for once, not for each slot
         foreach (var (code, slot) in BodySlots)
             foreach (var rc in tries)
             {
@@ -243,7 +249,7 @@ public sealed class Plugin : IDalamudPlugin
                 try { full = Path.GetFullPath(f); } catch { continue; }
                 if (full.StartsWith(own, StringComparison.OrdinalIgnoreCase)) continue;   // our own preview file
                 if (!File.Exists(full)) continue;
-                var mod = Penumbra.ModNameOf(full);
+                var mod = Penumbra.ModNameOf(full, names ??= Penumbra.ModList());
                 res.Add(new WornBodyFile(slot, rc, gp, full, mod.Length > 0 ? mod : Path.GetFileName(full)));
                 break;
             }
@@ -356,52 +362,57 @@ public sealed class Plugin : IDalamudPlugin
     public readonly HairProbe Probe = new();
     readonly FrameCost _updateCost = new();
 
-    /// <summary>0.2.12: off the game's frame, once after loading: compiles the windows' code ahead (the first opening of
-    /// the window took 182 ms on 2026-12-11; code that runs for the first time is compiled then) and reads the game's
-    /// equipment table, so the first frame of the window doesn't do either.</summary>
-    void WarmUp()
+    volatile bool _closing;      // 0.2.96: Tailor is being closed: the warm-up stops where it is
+    /// <summary>0.2.12: off the game's frame, once after loading: compiles the code the windows run ahead (WarmUp.cs) and reads the
+    /// game's equipment table, so the first frame of the window doesn't do either.</summary>
+    void GetReady()
     {
         var t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-        int n = 0;
-        foreach (var type in new[] { typeof(MainWindow), typeof(SizeTab), typeof(SizePreview), typeof(Theme), typeof(Art), typeof(BodyView), typeof(BodyViewWindow), typeof(WornStatus), typeof(PenumbraBridge) })
-            n += Prepare(type);
+        int n = WarmUp.Run(() => _closing, typeof(Plugin), typeof(MainWindow), typeof(BodyViewWindow), typeof(BodyView), typeof(WorldGizmo), typeof(Session), typeof(SizeTab), typeof(PutBackPanel), typeof(SizePreview),
+                           typeof(PickPreview), typeof(Theme), typeof(Art), typeof(WornStatus), typeof(PenumbraBridge), typeof(FrameCost));
+        if (_closing) return;
+        new SavedHair().ToJson();      // the hair's settings are written out on the frame: .NET looks the types over the first time
         double code = System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
         EqpTable();
+        if (_closing) return;
         Log.Information($"Tailor: warmed up off the game's frame ({n} methods compiled in {code:F0} ms, then the equipment table read; {System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds:F0} ms in all)");
     }
 
-    static int Prepare(Type type)
+    /// <summary>0.4.2: said at the top of the window: mods the game closed on half way through a change.</summary>
+    public string CutOff = "";
+    DateTime _cutOffAt; bool _cutOffLooked;
+    /// <summary>Once, as soon as Penumbra says where the mods are: was one cut off half way the last time?</summary>
+    void LookForCutOff()
     {
-        int n = 0;
-        const System.Reflection.BindingFlags all = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Static |
-                                                   System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly;
-        foreach (var m in type.GetMethods(all).Cast<System.Reflection.MethodBase>().Concat(type.GetConstructors(all)))
+        if (_cutOffLooked || DateTime.UtcNow < _cutOffAt) return; _cutOffAt = DateTime.UtcNow.AddSeconds(2); string mods = Penumbra.ModDirectory(); if (mods.Length == 0) return; _cutOffLooked = true;
+        System.Threading.Tasks.Task.Run(() =>
         {
-            if (m.IsAbstract || m.ContainsGenericParameters || m.IsConstructor && m.IsStatic) continue;
-            try { System.Runtime.CompilerServices.RuntimeHelpers.PrepareMethod(m.MethodHandle); n++; } catch { }
-        }
-        // the lambdas and local functions live in nested types the compiler makes
-        foreach (var nested in type.GetNestedTypes(all))
-            if (!nested.ContainsGenericParameters) n += Prepare(nested);
-        return n;
+            var all = Backups.CutOffHalfWay(mods); if (all.Count == 0) return; var h = all.Where(x => !x.Missing).ToList(); var lost = all.Where(x => x.Missing).ToList(); static string Names(List<BackupStore.Half> of) => string.Join(", ", of.Take(3).Select(x => x.Entry.ModName)) + (of.Count > 3 ? $" and {of.Count - 3} more" : "");
+            string says = (h.Count > 0 ? $"The last time, Tailor was cut off half way through changing {Names(h)}: part old, part new now. Your files are safe. Put it back, or finish it, on the Backups tab." : "") + (lost.Count > 0 ? $"{(h.Count > 0 ? " " : "")}Tailor was cut off half way through changing {Names(lost)}, and can't find that among your mods now. The Backups tab says more." : "");
+            Framework.RunOnFrameworkThread(() => { if (_closing) return; CutOff = says; Chat.Print("[Tailor] " + CutOff); Log.Warning($"Tailor: {all.Count} mods were cut off half way through a change"); });
+        });
     }
+
+    /// <summary>Being switched off: nothing new is begun.</summary>
+    public bool Gone => _closing;
+    /// <summary>0.4.1: files of a mod were written outside the open piece's own save (mod, files).</summary>
+    public Action<string, List<string>>? FilesWritten;
 
     public void Dispose()
     {
-        Changes?.Dispose();
+        _closing = true;
         PI.UiBuilder.OpenMainUi -= OpenMain;
         PI.UiBuilder.OpenConfigUi -= OpenMain;
         FrameworkService.Update -= OnUpdate;
         Commands.RemoveHandler("/tailor");
         PI.UiBuilder.Draw -= DrawUi;
         _windows.RemoveAllWindows();
-        _main.Dispose();
-        World.Dispose();
-        Session.Dispose();
-        Physics.Close();
-        View.Dispose();
-        TitleFont.Dispose();
-        TextFont.Dispose();
-        SaveConfig();
+        // 0.2.95: one that fails doesn't keep the rest from being let go (the preview in Penumbra would stay on your character)
+        foreach (var (what, close) in new (string, Action)[]
+        {
+            ("Penumbra's messages", () => Changes?.Dispose()), ("the window", _main.Dispose), ("the gizmo", World.Dispose), ("the open piece", Session.Dispose),
+            ("the physics preview", Physics.Close), ("the body view", View.Dispose), ("the title font", TitleFont.Dispose), ("the text font", TextFont.Dispose), ("the settings", SaveConfig),
+        })
+            try { close(); } catch (Exception e) { Log.Error(e, $"Tailor: closing {what}"); }
     }
 }

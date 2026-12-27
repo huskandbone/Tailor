@@ -45,6 +45,7 @@ public sealed class BodyViewWindow : Window
     {
         if (_p.Session.PickNext >= 0) { _p.Main.PickPart(_p.Session.PickNext); _p.Session.PickNext = -1; }
         // 0.2.90: Ctrl-click a part: it's moved along with the ones picked
+        using var _ = _p.Cost.Time("body view");
         _p.View.Draw(part => { if (ImGui.GetIO().KeyCtrl) _p.Main.TickPart(part); else _p.Main.PickPart(part); }, _p.Main.SelectedPart);
     }
 

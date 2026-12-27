@@ -58,6 +58,14 @@ public sealed class MashBones
         return res;
     }
 
+    /// <summary>0.3.0: the same bones so far, to try adding more on (this one stays as it is).</summary>
+    public MashBones Copy()
+    {
+        var c = new MashBones(Array.Empty<string>()) { _first = _first };
+        foreach (var b in _all) c._all.Add(new Bring { Kit = b.Kit, No = b.No, Need = new(b.Need, StringComparer.Ordinal), Names = new(b.Names, StringComparer.Ordinal) });
+        return c;
+    }
+
     /// <summary>The names of every brought bone (hair on them stays on them).</summary>
     public HashSet<string> Names() => _all.SelectMany(b => b.Names.Values).ToHashSet(StringComparer.Ordinal);
 

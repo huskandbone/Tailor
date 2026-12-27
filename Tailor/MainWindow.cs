@@ -18,7 +18,7 @@ using FA = Dalamud.Interface.FontAwesomeIcon;
 
 namespace Tailor;
 
-public sealed class MainWindow : Window
+public sealed partial class MainWindow : Window
 {
     readonly Plugin _p;
     List<WornModel> _worn = new();
@@ -33,6 +33,7 @@ public sealed class MainWindow : Window
     public void TickPart(int part)
     {
         if (part < 0) { _piece = -1; return; }
+        part = _p.Session.LeadOf(part);
         if (_ticks.Remove(part)) { if (_pieceNo == part) _pieceNo = _ticks.Count > 0 ? _ticks.Max : -1; }
         else { _ticks.Add(part); _pieceNo = part; }
     }
@@ -57,7 +58,7 @@ public sealed class MainWindow : Window
     /// <summary>The part picked in Which part (-1 = whole piece) - the gizmos move it.</summary>
     public int SelectedPart => _piece;
     /// <summary>A part clicked in the body view.</summary>
-    public void PickPart(int part) => _piece = part;
+    public void PickPart(int part) => _piece = _p.Session.LeadOf(part);
     string _selectTab = "";                  // a tab to bring to the front next frame
     string _selectSub = "";                  // the same for the open piece's own tabs (a piece just opened)
     bool _confirmSave;
@@ -93,7 +94,6 @@ public sealed class MainWindow : Window
     string _scanNote = "";
 
     // backups tab
-    BackupEntry? _confirmRestore;
     // piercing toggles that switch each other (Dress up > "Fix piercing toggles")
     bool _tgOpenRequest, _tgScanning, _tgScannedOnce;
     bool ShowToggleFix => !_tgScanning && _tgRows.Count > 0;
@@ -132,12 +132,13 @@ public sealed class MainWindow : Window
     readonly SizeTab _size;
 
     /// <summary>Frees what the tabs hold (the Size tab's before and after pictures).</summary>
-    public void Dispose() { _size.Dispose(); _pickPic.Dispose(); }
+    public void Dispose() { _back.Stop(); _size.Dispose(); _pickPic.Dispose(); _jewelPic.Dispose(); }
 
     public MainWindow(Plugin p) : base("Tailor###TailorMain")
     {
         _p = p;
-        _size = new SizeTab(p);
+        _back = new PutBackPanel(p) { Written = LoadBackups }; _size = new SizeTab(p, _back);
+        p.Session.OldOnes.OpenBackups = () => { _selectTab = "backups"; _bkView = 3; }; p.Session.OldOnes.Written = LoadBackups; p.FilesWritten = (mod, files) => AfterModFilesChanged(mod, files, false);
         SizeConstraints = new WindowSizeConstraints { MinimumSize = new Vector2(780, 540), MaximumSize = new Vector2(2400, 2000) };
         Size = new Vector2(1060, 800);
         SizeCondition = ImGuiCond.FirstUseEver;
@@ -386,6 +387,7 @@ public sealed class MainWindow : Window
             Theme.Wrapped(_p.SettingsNote, Theme.Peach);
             if (ImGui.SmallButton("OK##settingsnote")) _p.SettingsNote = "";
         }
+        if (_p.CutOff.Length > 0) { Theme.Wrapped(_p.CutOff, Theme.Peach); if (ImGui.SmallButton("Show me##cutoff")) { _p.CutOff = ""; _selectTab = "backups"; _bkView = 3; LoadBackups(); } }
         using (_p.Cost.Time("banner")) DrawBanner();
         using (_p.Cost.Time("body line")) DrawBodyChip();
         using (_p.Cost.Time("older switches")) DrawStrayNotice();
@@ -672,7 +674,7 @@ public sealed class MainWindow : Window
         ImGui.EndChild();
         ImGui.PopStyleColor();
         ImGui.Separator();
-        if (Theme.SoftButton(Ico.Folder, "Open from any mod")) { _pickOpenRequest = true; _pickForMerge = false; _pickNote = ""; LoadModList(); }
+        if (Theme.SoftButton(Ico.Folder, "Open from any mod")) { _pickOpenRequest = true; _pickForMerge = _pickForJewel = false; _pickNote = ""; LoadModList(); }
         if (ImGui.IsItemHovered()) ImGui.SetTooltip("Any installed Penumbra mod, on or off - pick a mod, then one of its models.\n" +
                                                     "For mods you can't have on together (piercing packs that replace the same thing).\n" +
                                                     "It saves into that mod as usual. The live preview shows it on you only if you wear what it replaces.");
@@ -862,7 +864,7 @@ public sealed class MainWindow : Window
 
     // 0.2.72: the file is read and taken apart off the game's frame (20-40 ms on a click before), then opened
     string _opening = "";
-    void OpenPiece(WornModel w)
+    void OpenPiece(WornModel w, Action? then = null)
     {
         if (_opening == w.FullPath) return;
         _opening = w.FullPath;
@@ -870,7 +872,7 @@ public sealed class MainWindow : Window
         {
             Session.PreRead? pre = null;
             try { pre = Session.Read(w.FullPath); } catch { }      // (Open reads it again and says what went wrong)
-            _p.Framework.RunOnFrameworkThread(() => { if (_opening != w.FullPath) return; _opening = ""; OpenPieceNow(w, pre); });
+            _p.Framework.RunOnFrameworkThread(() => { if (_opening != w.FullPath) return; _opening = ""; OpenPieceNow(w, pre); then?.Invoke(); });
         });
     }
 
@@ -888,11 +890,13 @@ public sealed class MainWindow : Window
             _exporting = true; _exportNote = "";
             Task.Run(() =>
             {
-                string note;
+                string note, tmp = path + ".tmp";
                 try
                 {
-                    if (File.Exists(path)) File.Delete(path);
-                    System.IO.Compression.ZipFile.CreateFromDirectory(src, path, System.IO.Compression.CompressionLevel.Optimal, false);
+                    // 0.2.95: packed beside it first: a pack made before stays until the new one is whole
+                    if (File.Exists(tmp)) File.Delete(tmp);
+                    try { System.IO.Compression.ZipFile.CreateFromDirectory(src, tmp, System.IO.Compression.CompressionLevel.Optimal, false); File.Move(tmp, path, true); }
+                    catch { try { File.Delete(tmp); } catch { } throw; }
                     note = $"Packed {item.ModName} into {path} ({new FileInfo(path).Length / 1048576.0:0.0} MiB).";
                 }
                 catch (Exception e) { note = "Couldn't pack it: " + e.Message; }
@@ -937,13 +941,16 @@ public sealed class MainWindow : Window
         });
     }
 
+    bool _pickDone;
+    List<(string dir, string name)>? _pickFrom; string _pickFromFilter = ""; List<(string dir, string name)> _pickSeen = new();
     void DrawPicker()
     {
         if (_pickOpenRequest) { ImGui.OpenPopup("Open from any mod"); _pickOpenRequest = false; }
         bool open = true;
         ImGui.SetNextWindowSize(new Vector2(760, 520), ImGuiCond.FirstUseEver);
-        if (!ImGui.BeginPopupModal("Open from any mod", ref open, ImGuiWindowFlags.None)) return;
-        ImGui.TextWrapped(_pickForMerge ? "Pick a mod (on or off), then the model whose pieces you want to add to the open piece."
+        if (!ImGui.BeginPopupModal("Open from any mod", ref open, ImGuiWindowFlags.None)) { _pickDone = false; return; }
+        if (_pickDone) { _pickDone = false; ImGui.CloseCurrentPopup(); }      // the piece picked is open
+        ImGui.TextWrapped(_pickForJewel ? "Pick a mod (on or off), then the model the piercing is in." : _pickForMerge ? "Pick a mod (on or off), then the model whose pieces you want to add to the open piece."
                                         : "Pick a mod (on or off), then the model to open. Edits save into that mod, with a backup, as usual.");
         float h = ImGui.GetContentRegionAvail().Y - ImGui.GetFrameHeightWithSpacing() * 1.6f;
         if (ImGui.BeginTable("##pick", 2, ImGuiTableFlags.Resizable | ImGuiTableFlags.BordersInnerV, new Vector2(0, Math.Max(200, h))))
@@ -956,12 +963,14 @@ public sealed class MainWindow : Window
             ImGui.InputTextWithHint("##pickf", "Search mods...", ref _pickFilter, 128);
             if (ImGui.BeginChild("##pickmods", new Vector2(0, 0), false))
             {
-                foreach (var (dir, name) in _pickMods)
+                // 0.2.95: only the rows in sight are drawn, and the search runs when it changes (two thousand mods, on every frame)
+                if (!ReferenceEquals(_pickFrom, _pickMods) || _pickFromFilter != _pickFilter) { _pickFrom = _pickMods; _pickFromFilter = _pickFilter; _pickSeen = Found(_pickMods, _pickFilter); }
+                Theme.Rows(_pickSeen.Count, i =>
                 {
-                    if (_pickFilter.Length > 0 && name.IndexOf(_pickFilter, StringComparison.OrdinalIgnoreCase) < 0 && dir.IndexOf(_pickFilter, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                    var (dir, name) = _pickSeen[i];
                     if (ImGui.Selectable($"{name}##pm{dir}", _pickMod == dir)) LoadModModels(dir);
                     if (ImGui.IsItemHovered() && name != dir) ImGui.SetTooltip(dir);
-                }
+                });
             }
             ImGui.EndChild();
             ImGui.TableNextColumn();
@@ -981,7 +990,8 @@ public sealed class MainWindow : Window
                         var dir = _pickMod;
                         if (_pickForMerge)
                         {
-                            _p.Session.LoadMergeFrom(dir, _pickMods.FirstOrDefault(x => x.dir == dir).name ?? dir, m);
+                            string from = _pickMods.FirstOrDefault(x => x.dir == dir).name ?? dir;
+                            if (_pickForJewel) _p.Session.LoadJewelFrom(dir, from, m); else _p.Session.LoadMergeFrom(dir, from, m);
                             ImGui.CloseCurrentPopup();
                             continue;
                         }
@@ -991,9 +1001,7 @@ public sealed class MainWindow : Window
                             ModDir = dir, ModName = _pickMods.FirstOrDefault(x => x.dir == dir).name ?? dir,
                             RelPath = m.RelPath.Replace('/', '\\'), GamePaths = m.GamePaths.ToList(),
                         };
-                        OpenPieceNow(w, null);
-                        if (_p.Session.Item != null) ImGui.CloseCurrentPopup();
-                        else _pickNote = _p.Session.Error;
+                        OpenPiece(w, () => { if (_p.Session.Item != null) _pickDone = true; else _pickNote = _p.Session.Error; });
                     }
                     if (ImGui.IsItemHovered()) ImGui.SetTooltip(string.Join("\n", m.GamePaths) + "\n" + m.RelPath + "\nIn: " + string.Join(", ", m.Options));
                 }
@@ -1058,6 +1066,7 @@ public sealed class MainWindow : Window
             if (ImGui.IsItemHovered()) ImGui.SetTooltip("Your next change starts this piece's project again (the old one is replaced).");
         }
         if (s.ProjectNote.Length > 0) Theme.Wrapped(s.ProjectNote, s.ProjectNote.StartsWith("Picked") ? Theme.Mint : Theme.Peach);
+        PutBackLine(s);
         if (!hairy && _p.Body != null && !_p.BodyLoading && item.Race.Length > 0 && _p.BodyRaces.Count > 0 && !_p.BodyRaces.Contains(item.Race))
             Theme.Wrapped($"This piece is for {item.Race}; the body is {string.Join("/", _p.BodyRaces)} - weights may land off.", Theme.Peach);
         // live preview, compare, body view, close
@@ -1126,7 +1135,7 @@ public sealed class MainWindow : Window
         if (s.Last != null && s.Last.Report.Count > 0 && ImGui.IsItemHovered()) ImGui.SetTooltip(string.Join("\n", s.Last.Report));
         ImGui.Spacing();
         bool newBody = s.RefitCrosses && !s.IsMashup;       // 0.2.75: a refit to another body is a mod of its own
-        if (s.OpenNext is { } made && !s.Busy) { string said = s.OpenNextNote; s.OpenNext = null; OpenPieceNow(made, null); if (s.Item == made) s.Status = said; return; }
+        if (s.OpenNext is { } made && !s.Busy) { string said = s.OpenNextNote; s.OpenNext = null; OpenPiece(made, () => { if (s.Item == made) s.Status = said; }); return; }
         if (Theme.BigButton(Ico.Needle, newBody && !s.RefitIntoThis ? "Save as a new mod" : "Save into mod", !s.Busy)) { _confirmSave = true; _refitName = s.RefitModName; }
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
             ImGui.SetTooltip(newBody ? (s.RefitIntoThis ? $"Puts the refitted piece into {item.ModName}, the mod Tailor made for this body (backed up first)."
@@ -1199,7 +1208,7 @@ public sealed class MainWindow : Window
             Theme.IconText(Ico.Needle, $"Write this into {item.ModName}?", null, Theme.Cream);
             ImGui.TextDisabled(item.RelPath);
             ImGui.Text("The file as it is now is backed up first - the Backups tab puts it back.");
-            if (s.AsSaved || (!s.Edit.Any && s.Was == null && !(s.IsHair && s.BonesOn)))
+            if (s.AsSaved || (!s.Changes && s.Was == null && !(s.IsHair && s.BonesOn)))
                 Theme.Wrapped(s.NeedsRepair ? s.RepairNote
                                             : "(You haven't changed anything yet - it would save the piece as it is.)", Theme.Peach);
             ImGui.Spacing();
@@ -1320,6 +1329,12 @@ public sealed class MainWindow : Window
     /// <summary>0.1.16: the piece from the body shape it was made for to another of your body mod's shapes.
     /// 0.2.0: also to and from other body packs of the same family, and from the body the piece carries itself.</summary>
     void DrawRefit(Session s)
+    {
+        DrawRefitOne(s);
+        if (s.RefitPart.Length > 0 && (s.Sizes.Count > 0 || s.EverySize.Running)) AllSizesPanel.Draw(s.EverySize);
+    }
+
+    void DrawRefitOne(Session s)
     {
         Theme.Section(Ico.Tape, "Refit to another body");
         Theme.Wrapped("Made for another size, or for another body of the same family? Refit moves the piece onto the new shape: its skin lands " +
@@ -2924,50 +2939,6 @@ public sealed class MainWindow : Window
         return changed;
     }
 
-    /// <summary>0.2.78: Neolithe's piercings, ticked onto any women's top or legs.</summary>
-    void DrawPiercings(Session s)
-    {
-        if (!s.TakesPiercings) return;
-        ImGui.Spacing();
-        Theme.Section(Ico.Earring, "Neolithe piercings");
-        if (s.SizesBusy) { ImGui.TextDisabled("Finding the body this piece fits..."); return; }
-        if (s.FitsShape is not { } fits) { Theme.Wrapped(s.SizesNote.Length > 0 ? s.SizesNote : "No body mod to take them from.", Theme.Muted); return; }
-        s.WantPiercings();
-        if (s.Piercing is not { } list) { ImGui.TextDisabled("Looking for the piercings..."); return; }
-        if (list.Count == 0)
-        {
-            Theme.Wrapped(s.PiercingNote.Length > 0 ? s.PiercingNote : "Neolithe isn't in your mods. They're taken from its body shapes, so install it in Penumbra and open this piece again.", Theme.Peach);
-            return;
-        }
-        Theme.Wrapped($"Tick the ones you want. They sit where they belong on {fits.Label}, the body this piece fits, and go along when you refit it. Each gets its own tick in Penumbra, under Show parts.", Theme.Muted);
-        ImGui.BeginDisabled(s.MergeBusy || s.PiercingBusy);
-        bool second = false;
-        foreach (var o in list)
-        {
-            // the other half's ones (hips on a long top) under their own line
-            if (o.Kind.Legs == (s.Item?.SlotName == "Chest") && !second) { second = true; ImGui.TextDisabled("On the skin this piece also shows:"); }
-            var added = s.PiercingOn(o.Kind);
-            bool on = added != null || o.Has;
-            ImGui.BeginDisabled(o.Has && added == null);
-            if (Theme.Check($"{o.Kind.Name}##prc{o.Kind.Key}", ref on)) s.SetPiercing(o, on);
-            ImGui.EndDisabled();
-            if (o.Has && added == null) { ImGui.SameLine(); ImGui.TextDisabled("(already on this piece)"); }
-            else if (o.Hidden) { ImGui.SameLine(); ImGui.TextDisabled("(under the cloth, won't show)"); }
-            else if (o.Partly) { ImGui.SameLine(); ImGui.TextDisabled("(partly under the cloth)"); }
-            if (added is { Part: >= 0 })
-            {
-                ImGui.SameLine();
-                if (ImGui.SmallButton($"Move it##prm{o.Kind.Key}")) { _piece = added.Part; _p.View.Using = BodyView.Tool.Gizmo; _p.ViewWindow.Show(); }
-                if (ImGui.IsItemHovered()) ImGui.SetTooltip("Picks it, to move, turn or size it with the gizmo in the body view.");
-            }
-        }
-        ImGui.EndDisabled();
-        if (s.PiercingCount > 0)
-            Theme.Wrapped(s.PiercingLookOn ? "They wear the colour picked in Neolithe's own options. Keep that mod on."
-                                           : "Neolithe isn't on, so their look" + (s.PiercingColour.Length > 0 ? $" ({s.PiercingColour}, as picked in it)" : "") + " is saved with this piece.", Theme.Muted);
-        if (s.PiercingNote.Length > 0) Theme.Wrapped(s.PiercingNote, Theme.Peach);
-    }
-
     /// <summary>0.2.4: pieces from other mods added to this one (piercings and earrings that can't be on together).</summary>
     void DrawAddPieces(Session s)
     {
@@ -2976,7 +2947,7 @@ public sealed class MainWindow : Window
         Theme.Section(Ico.Plus, "Add pieces from another mod");
         Theme.Wrapped("Piercings or earrings from mods that can't be on at the same time? Add their pieces to this one. Each becomes a part " +
                       "you can move above, or make follow your ears or face. Their look comes along (the other mod can stay off).", Theme.Muted);
-        if (Theme.SoftButton(Ico.Folder, "Pick a mod's pieces...")) { _pickForMerge = true; _pickOpenRequest = true; _pickNote = ""; _pickModFilter = ""; LoadModList(); }
+        if (Theme.SoftButton(Ico.Folder, "Pick a mod's pieces...")) { _pickForMerge = true; _pickForJewel = false; _pickOpenRequest = true; _pickNote = ""; _pickModFilter = ""; LoadModList(); }
         if (ImGui.IsItemHovered()) ImGui.SetTooltip("Pick a mod (on or off) and one of its models, then tick the pieces to add.");
         var c = s.MergeFrom;
         if (c != null)
@@ -3005,7 +2976,7 @@ public sealed class MainWindow : Window
         {
             Dim("Added: " + string.Join(", ", s.MergedLabels));
             ImGui.SameLine();
-            if (ImGui.SmallButton("Take them out again##mpout")) { s.RemoveAddedPieces(); _piece = -1; }
+            ImGui.BeginDisabled(s.MergeBusy); if (ImGui.SmallButton("Take them out again##mpout")) { s.RemoveAddedPieces(); _piece = -1; } ImGui.EndDisabled();
         }
         if (s.MergeNote.Length > 0) Theme.Wrapped(s.MergeNote, s.MergeNote.StartsWith("Added") || s.MergeNote.StartsWith("The added") ? Theme.Mint : Theme.Peach);
     }
@@ -3059,6 +3030,7 @@ public sealed class MainWindow : Window
         var item = s.Item;
         if (item == null || s.Model == null) return;
         bool hairM = s.IsHair;
+        StopLine(s);
         var tm = _p.Cost.Time("mashup: own sections");      // 0.2.62: each part of the tab timed
         Theme.Section(Ico.Scissors, hairM ? "This hair's sections" : "This piece's sections");
         Theme.Wrapped(hairM ? "Untick a section to leave it out. Shown on your character a moment later."
@@ -3099,12 +3071,13 @@ public sealed class MainWindow : Window
         }
         ImGui.EndDisabled();
 
+        if (hairM) { tm.Dispose(); tm = _p.Cost.Time("mashup: ear holes"); DrawEarHoles(s); }
         tm.Dispose(); tm = _p.Cost.Time("mashup: add from a mod");
         ImGui.Spacing();
         Theme.Section(Ico.Plus, hairM ? "Add sections from another hair" : "Add sections from another mod");
         Theme.Wrapped(hairM ? "Pick a hair mod (on or off) and tick its sections. They hang on this hair's bones."
                             : "Pick any clothing or accessory mod (on or off, any slot) and tick its sections. They keep their own weights, so they move with your body.", Theme.Muted);
-        if (Theme.SoftButton(Ico.Folder, hairM ? "Pick a hair..." : "Pick a mod...")) { _pickForMerge = true; _pickOpenRequest = true; _pickNote = ""; _pickModFilter = hairM ? "Hair" : ""; LoadModList(); }
+        if (Theme.SoftButton(Ico.Folder, hairM ? "Pick a hair..." : "Pick a mod...")) { _pickForMerge = true; _pickForJewel = false; _pickOpenRequest = true; _pickNote = ""; _pickModFilter = hairM ? "Hair" : ""; LoadModList(); }
         var c = s.MergeFrom;
         if (c != null)
         {
@@ -3123,6 +3096,7 @@ public sealed class MainWindow : Window
             // 0.2.53: see what's ticked before adding it
             if (c.Model != null && _showPickPic) _pickPic.Draw(_p, c.Model, c.Pieces, c.Picked, hov, _p.Body);
             if (ImGui.SmallButton((_showPickPic ? "Hide the picture" : "Show a picture") + "##ppicmx")) _showPickPic = !_showPickPic;
+            if (hairM && c.Picked.Count > 0 && s.MaterialWarning() is { Length: > 0 } tooMany) Theme.Wrapped(tooMany, Theme.Peach);      // 0.3.0
             ImGui.BeginDisabled(c.Picked.Count == 0 || s.MergeBusy);
             if (Theme.SoftButton(Ico.Plus, s.MergeBusy ? "Adding..." : $"Add {c.Picked.Count} section(s)")) s.AddPieces();
             ImGui.EndDisabled();
@@ -3134,6 +3108,7 @@ public sealed class MainWindow : Window
         {
             ImGui.Spacing();
             Theme.Section(Ico.Scissors, "Added");
+            if (hairM && s.MergeFrom?.Picked.Count is null or 0 && s.MaterialWarning() is { Length: > 0 } many) Theme.Wrapped(many, Theme.Peach);      // 0.3.0
             // 0.2.66, hair: the added sections rest over the rest of the hair (no strands poking through)
             if (s.IsHair && s.Model != null)
             {
@@ -3250,17 +3225,14 @@ public sealed class MainWindow : Window
                     if (ch) s.SetTrim(a, fo, so, ns, sd);
                     // 0.2.66: the base hair's look by default (colour and shine match); a tick keeps its own
                     // 0.2.67: its own sway (the bones it came with) by default
-                    bool ob = !a.OnBaseBones;
-                    if (ImGui.Checkbox($"Its own sway##mxb{k}", ref ob)) s.SetOnBaseBones(a, !ob);
-                    if (ImGui.IsItemHovered()) ImGui.SetTooltip("On: it brings the bones it came with, so it sways as it did in its own hair.\n" +
-                                                                "Off: it rides this hair's bones (it moves with the hair under it).");
-                    if (ob) { ImGui.SameLine(); ImGui.TextDisabled(a.Brings.Length > 0 ? $"(its bones {a.Brings})" : "(on this hair's bones: its own couldn't be brought)"); }
-                    ImGui.SameLine();
+                    DrawSway(s, a, k);
                     bool ol = a.OwnLook;
                     if (ImGui.Checkbox($"Keep its own colour##mxo{k}", ref ol)) s.SetOwnLook(a, ol);
                     if (ImGui.IsItemHovered()) ImGui.SetTooltip("Off: its hair wears this hair's own material, so the colour and shine match.\n" +
                                                                 "On: it keeps the colour it came with. Clips and other bits always keep theirs.");
-                    if (a.Part >= 0) { ImGui.SameLine(); if (ImGui.SmallButton($"Pick it##mxp{k}")) { _piece = a.Part; _p.View.Using = BodyView.Tool.Gizmo; _p.ViewWindow.Show(); } MoveTogetherTick(a.Part, $"mxt{k}"); }
+                    if (a.OwnLook && hairM) DrawMatch(s, a, k);
+                    if (hairM && a.Part >= 0) DrawSeam(s, a, k);
+                    if (a.Part >= 0) { if (!hairM) ImGui.SameLine(); if (ImGui.SmallButton($"Pick it##mxp{k}")) { _piece = a.Part; _p.View.Using = BodyView.Tool.Gizmo; _p.ViewWindow.Show(); } MoveTogetherTick(a.Part, $"mxt{k}"); }
                     ImGui.SameLine();
                     if (ImGui.SmallButton($"Take out##mxr{k}")) { s.RemoveAdded(a); _piece = -1; }
                     ImGui.Unindent();
@@ -3277,9 +3249,11 @@ public sealed class MainWindow : Window
         }
         if (s.MashAdded.Count > 0 || s.MashOff.Count > 0)
         {
+            ImGui.BeginDisabled(s.MergeBusy);
             if (ImGui.SmallButton((hairM ? "Back to the hair as it was opened" : "Back to the piece as it was opened") + "##mxout")) { s.KeepCopy("before taking the added sections out"); s.RemoveAddedPieces(); _piece = -1; }
+            ImGui.EndDisabled();
         }
-        if (s.MergeNote.Length > 0) Theme.Wrapped(s.MergeNote, s.MergeNote.StartsWith("Not") ? Theme.Peach : Theme.Mint);
+        if (s.MergeNote.Length > 0) Theme.Wrapped(s.MergeNote, s.MergeNote.StartsWith("Not") || s.PutBackEnded ? Theme.Peach : Theme.Mint);
 
         tm.Dispose(); tm = _p.Cost.Time("mashup: save box");
         ImGui.Spacing();
@@ -3327,6 +3301,7 @@ public sealed class MainWindow : Window
             if (k < 0) return "Whole piece";
             int mi = lod0[k];
             var me = m.Meshes[mi];
+            if (s.JewelName(k) is { Length: > 0 } jewel) return $"Part {k + 1} - {jewel}";
             string mat = me.MaterialIndex < m.MaterialNames.Count ? Path.GetFileNameWithoutExtension(m.MaterialNames[me.MaterialIndex]) : "?";
             return $"Part {k + 1} - {mat} ({me.VertexCount:N0} points)";
         }
@@ -3339,7 +3314,7 @@ public sealed class MainWindow : Window
             if (ImGui.Selectable(Name(-1), _piece < 0)) _piece = -1;
             for (int k = 0; k < lod0.Count; k++)
             {
-                if (m.Meshes[lod0[k]].VertexCount == 0) continue;
+                if (m.Meshes[lod0[k]].VertexCount == 0 || s.LeadOf(k) != k || s.IsAway(k)) continue;
                 bool t = _ticks.Contains(k);
                 if (ImGui.Checkbox($"##wpt{k}", ref t)) TickPart(k);
                 if (ImGui.IsItemHovered()) ImGui.SetTooltip("Tick several to move, turn and size them together.");
@@ -3423,8 +3398,7 @@ public sealed class MainWindow : Window
             if (ImGui.IsItemHovered()) ImGui.SetTooltip("How much this part follows the body's jiggle, on top of the YAS sliders.\n" +
                 "0% = none (stiff bits: belts, buckles, armour plates, jewellery) - any jiggle it had comes off.\n100% = like the skin.\nCtrl+click to type a number.");
             int mi0 = m.LodMeshes(0).ElementAtOrDefault(_piece);
-            string mat0 = mi0 < m.Meshes.Count && m.Meshes[mi0].MaterialIndex < m.MaterialNames.Count ? m.MaterialNames[m.Meshes[mi0].MaterialIndex] : "";
-            if (BodySurface.IsSkinMaterial(mat0)) Dim("Fit: this part is skin - it always keeps its own weights (Tight cloth copies it).");
+            if (mi0 < m.Meshes.Count && BodySurface.IsSkin(m, mi0)) Dim("Fit: this part is skin - it always keeps its own weights (Tight cloth copies it).");
             else
             {
                 string FitName(ClothFit f) => f == ClothFit.Same ? $"Like the whole piece ({Fits.First(x => x.fit == (s.Edit.Yas.Fit == ClothFit.Same ? ClothFit.AsMade : s.Edit.Yas.Fit)).label})" : Fits.First(x => x.fit == f).label;
@@ -3697,7 +3671,7 @@ public sealed class MainWindow : Window
                     AfterModFilesChanged(mod.Dir, plan.Files.Keys, sameShape: true);
                     _tgDone = $"Done: \"{mod.Name}\" - {plan.Renames.Count} toggle(s) have their own names now. Untick and tick a box in Penumbra to check it.";
                 }
-                catch (Exception ex) { _tgDone = ""; _tgStatus = "Couldn't change it (nothing was changed): " + ex.Message; }
+                catch (Exception ex) { _tgDone = ""; _tgStatus = ex is HalfWrittenException ? ex.Message : "Couldn't change it (nothing was changed): " + ex.Message; }
                 _tgConfirm = null;
                 StartToggleScan();
             }
@@ -3738,6 +3712,11 @@ public sealed class MainWindow : Window
     }
 
     // ------------------------------------------------------------------ Body
+    long _bodyModsAt = -10000; List<(string dir, string name)> _bodyMods = new(), _bodyModsSeen = new(); string? _bodyModsFilter;
+    /// <summary>The mods whose name or folder has the search in it.</summary>
+    static List<(string dir, string name)> Found(List<(string dir, string name)> mods, string search) => search.Length == 0 ? mods
+        : mods.Where(m => m.name.Contains(search, StringComparison.OrdinalIgnoreCase) || m.dir.Contains(search, StringComparison.OrdinalIgnoreCase)).ToList();
+
     void DrawBody()
     {
         Theme.Section(Ico.Mannequin, "The body the jiggle comes from");
@@ -3769,27 +3748,35 @@ public sealed class MainWindow : Window
                 ImGui.EndTable();
             }
         }
+        OldPiercingsPanel.Draw(_p.Session.OldOnes, "", "");
         ImGui.Spacing();
         if (!ImGui.CollapsingHeader("Or pick the body models by hand", worn ? ImGuiTreeNodeFlags.None : ImGuiTreeNodeFlags.DefaultOpen)) return;
         ImGui.TextWrapped("Pick the mod with your YAS body (for example your Neolithe YAS export), then tick its chest, legs, hands and feet models.");
-        var mods = _p.Penumbra.ModList();
+        // 0.2.95: Penumbra's list is asked for every few seconds, not on every frame, and sorted then
+        if (Environment.TickCount64 - _bodyModsAt > 5000)
+        {
+            _bodyModsAt = Environment.TickCount64;
+            _bodyMods = _p.Penumbra.ModList().Select(kv => (kv.Key, kv.Value)).OrderBy(x => x.Value, StringComparer.OrdinalIgnoreCase).ToList();
+            _bodyModsFilter = null;
+        }
         ImGui.SetNextItemWidth(300 * ImGuiHelpers.GlobalScale);
         ImGui.InputText("Search mods", ref _modFilter, 128);
         if (ImGui.BeginChild("##mods", new Vector2(0, 160), true))
         {
-            foreach (var (dir, name) in mods.OrderBy(kv => kv.Value, StringComparer.OrdinalIgnoreCase))
+            if (_bodyModsFilter != _modFilter) { _bodyModsFilter = _modFilter; _bodyModsSeen = Found(_bodyMods, _modFilter); }
+            Theme.Rows(_bodyModsSeen.Count, i =>
             {
-                if (_modFilter.Length > 0 && !name.Contains(_modFilter, StringComparison.OrdinalIgnoreCase) && !dir.Contains(_modFilter, StringComparison.OrdinalIgnoreCase)) continue;
+                var (dir, name) = _bodyModsSeen[i];
                 if (ImGui.Selectable($"{name}##{dir}", dir == _bodyMod))
                 {
                     _bodyMod = dir;
                     Scan();
                 }
-            }
+            });
         }
         ImGui.EndChild();
         if (_bodyMod.Length == 0) return;
-        ImGui.Text("Models in " + mods.GetValueOrDefault(_bodyMod, _bodyMod) + ":");
+        ImGui.Text("Models in " + (_bodyMods.FirstOrDefault(x => x.dir == _bodyMod).name ?? _bodyMod) + ":");
         if (_cands.Count == 0 && _scanNote.Length == 0) Scan();
         bool scanning = _scanNote.StartsWith("Looking");
         if (_scanNote.Length > 0) ImGui.TextWrapped(_scanNote);
@@ -4071,8 +4058,6 @@ public sealed class MainWindow : Window
     /// <summary>A backup from a mod you have on now (any of its files: models, textures, sets).</summary>
     bool WornBackup(BackupEntry e) => _worn.Any(w => string.Equals(w.ModDir, e.Mod, StringComparison.OrdinalIgnoreCase));
 
-    static bool IsSizeTab(BackupEntry e) => !e.IsSet && e.Note.EndsWith("Size tab", StringComparison.Ordinal);
-
     static string KindOf(BackupEntry e) => e.IsSet ? "Several files" : Path.GetExtension(e.File).ToLowerInvariant() switch
     {
         ".tex" => "Texture", ".mdl" => "Model", ".json" => "Settings", ".sklb" or ".phyb" or ".pbd" or ".skp" => "Skeleton", ".mtrl" => "Material", _ => "File",
@@ -4083,12 +4068,13 @@ public sealed class MainWindow : Window
     {
         if (_bkLoading) return;
         _bkLoading = true;
-        string root = _p.Backups.Root;
+        string root = _p.Backups.Root, mods = _p.Penumbra.ModDirectory();
         Task.Run(() =>
         {
-            List<BackupEntry> list = new(); string use = ""; bool missing = !Directory.Exists(root);
+            List<BackupEntry> list = new(); var halves = new List<BackupStore.Half>(); string use = ""; bool missing = !Directory.Exists(root);
             try
             {
+                halves = _p.Backups.CutOffHalfWay(mods);
                 list = _p.Backups.List();
                 if (!missing)
                 {
@@ -4098,7 +4084,7 @@ public sealed class MainWindow : Window
                 }
             }
             catch (Exception e) { Plugin.Log.Warning(e, "Tailor: couldn't read the backups"); }
-            _p.Framework.RunOnFrameworkThread(() => { _bkAll = list; _bkUse = use; _bkRootMissing = missing; _bkLoading = false; });
+            _p.Framework.RunOnFrameworkThread(() => { _bkAll = list; _bkUse = use; _bkRootMissing = missing; _halves = halves; _bkLoading = false; });
         });
     }
 
@@ -4138,10 +4124,11 @@ public sealed class MainWindow : Window
     void MoveBackups()
     {
         if (_bkMoving) return;
+        _bkNote = ""; _bkErr = _p.Backups.StartMove(); if (_bkErr.Length > 0) return;      // something is being written or put back: it stays picked, to press again
         bool toDefault = _bkPickDefault;
         string picked = _bkPick;
         string from = _p.Backups.Root, to = toDefault ? _p.DefaultBackupRoot : BackupStore.RootFor(picked);
-        _bkMoving = true; _p.Backups.Moving = true; _bkNote = _bkErr = "";
+        _bkMoving = true;
         Task.Run(() =>
         {
             BackupStore.MoveResult? res = null; string err = "";
@@ -4153,10 +4140,10 @@ public sealed class MainWindow : Window
             catch (Exception e) { err = e.Message; }
             _p.Framework.RunOnFrameworkThread(() =>
             {
-                _p.Backups.Moving = false; _bkMoving = false; _bkPick = "";
+                if (res != null && res.Failed.Count == 0) _p.Backups.Use(to);
+                _p.Backups.EndMove(); _bkMoving = false; _bkPick = ""; _bkPickDefault = false;
                 if (res != null && res.Failed.Count == 0)
                 {
-                    _p.Backups.Use(to);
                     _p.Config.BackupFolder = toDefault ? "" : picked;
                     _p.SaveConfig();
                     _bkNote = $"Backups now go to {to}." + (res.Copied + res.AlreadyThere > 0 ? $" Moved {res.Copied + res.AlreadyThere} file{(res.Copied + res.AlreadyThere == 1 ? "" : "s")}, each checked." : "");
@@ -4200,7 +4187,7 @@ public sealed class MainWindow : Window
             {
                 Theme.Wrapped($"Move your backups to {to}? Tailor copies each one, checks the copy matches, and only then removes the old one. " +
                               "If anything goes wrong, nothing is removed and they stay where they are.", Theme.Peach);
-                if (Theme.SoftButton(Ico.Check, "Yes, move them##bkpick")) { MoveBackups(); _bkPickDefault = false; }
+                if (Theme.SoftButton(Ico.Check, "Yes, move them##bkpick")) MoveBackups();
                 ImGui.SameLine();
                 if (Theme.SoftButton(Ico.Close, "Not now##bkpick")) { _bkPick = ""; _bkPickDefault = false; }
             }
@@ -4289,6 +4276,7 @@ public sealed class MainWindow : Window
         ImGui.Spacing();
         DrawOlderPieces();
         ImGui.Spacing();
+        _back.Draw(DrawHalves);
 
         var item = _p.Session.Item;
         if (_bkView < 0) _bkView = item != null ? 0 : 1;
@@ -4321,7 +4309,7 @@ public sealed class MainWindow : Window
             0 => item != null && string.Equals(e.Mod, item.ModDir, StringComparison.OrdinalIgnoreCase)
                  && (e.IsSet ? e.Files.Any(f => string.Equals(N(f), N(item.RelPath), StringComparison.OrdinalIgnoreCase)) : string.Equals(N(e.File), N(item.RelPath), StringComparison.OrdinalIgnoreCase)),
             1 => WornBackup(e),
-            2 => IsSizeTab(e),
+            2 => BackupStore.IsSizeTab(e),
             _ => true,
         }).Where(Match).ToList();
         if (list.Count == 0)
@@ -4332,7 +4320,6 @@ public sealed class MainWindow : Window
             return;
         }
         const int MaxRows = 300;
-        bool openRestore = false;
         if (ImGui.BeginTable("##bk", 5, ImGuiTableFlags.RowBg | ImGuiTableFlags.ScrollY | ImGuiTableFlags.BordersInnerV, new Vector2(0, 0)))
         {
             ImGui.TableSetupColumn("Saved", ImGuiTableColumnFlags.WidthFixed, 120 * S);
@@ -4342,8 +4329,10 @@ public sealed class MainWindow : Window
             ImGui.TableSetupColumn("", ImGuiTableColumnFlags.WidthFixed, 96 * S);
             ImGui.TableSetupScrollFreeze(0, 1);
             ImGui.TableHeadersRow();
+            var batches = list.Take(MaxRows).Any(e => e.Batch.Length > 0) ? _bkAll.Where(e => e.Batch.Length > 0).GroupBy(e => e.Batch).ToDictionary(g => g.Key, g => g.ToList()) : new(); var shown = new HashSet<string>();
             foreach (var e in list.Take(MaxRows))
             {
+                if (e.Batch.Length > 0) { if (shown.Add(e.Batch)) DrawBatchRow(batches[e.Batch]); continue; }      // 0.4.1: several mods changed at once are one line
                 ImGui.TableNextRow();
                 ImGui.TableNextColumn(); ImGui.Text(e.Saved.ToString("g"));
                 ImGui.TableNextColumn(); ImGui.Text(e.ModName);
@@ -4352,7 +4341,7 @@ public sealed class MainWindow : Window
                 ImGui.TableNextColumn(); ImGui.TextUnformatted(KindOf(e));
                 ImGui.TableNextColumn(); ImGui.TextWrapped(e.Note);
                 ImGui.TableNextColumn();
-                if (Theme.SoftButton(Ico.Undo, $"Restore##{e.Folder}")) { _confirmRestore = e; openRestore = true; }
+                if (Theme.SoftButton(Ico.Undo, $"Restore##{e.Folder}")) _back.Ask(new() { e });
             }
             if (list.Count > MaxRows)
             {
@@ -4360,39 +4349,6 @@ public sealed class MainWindow : Window
                 ImGui.TextDisabled($"... and {list.Count - MaxRows} older ones: search to find them.");
             }
             ImGui.EndTable();
-        }
-        if (openRestore) ImGui.OpenPopup("Restore?");
-        {
-            bool open = true;
-            if (_confirmRestore != null && ImGui.BeginPopupModal("Restore?", ref open, ImGuiWindowFlags.AlwaysAutoResize))
-            {
-                var e = _confirmRestore;
-                ImGui.Text(e.IsSet ? $"Put back {e.Files.Count} files in {e.ModName}" : $"Put back {e.File} in {e.ModName}");
-                ImGui.Text($"as it was before {e.Saved:g}?");
-                ImGui.TextDisabled("The file as it is now is backed up first.");
-                if (ImGui.Button("Restore"))
-                {
-                    try
-                    {
-                        var root = Path.Combine(_p.Penumbra.ModDirectory(), e.Mod);
-                        _p.Backups.Restore(e, root);
-                        _p.Penumbra.StopPreview();
-                        _p.Penumbra.ReloadMod(e.Mod);
-                        _p.Penumbra.RedrawPlayer();
-                        var restored = e.IsSet ? e.Files : new List<string> { e.File };
-                        // sets are toggle renames: same shape, so an open piece keeps its edits
-                        AfterModFilesChanged(e.Mod, restored, sameShape: e.IsSet);
-                        _p.Session.Status = e.IsSet ? $"Restored {e.Files.Count} files in {e.ModName}." : $"Restored {e.File}.";
-                        LoadBackups();
-                    }
-                    catch (Exception ex) { _p.Session.Error = "Restore failed: " + ex.Message; }
-                    _confirmRestore = null;
-                    ImGui.CloseCurrentPopup();
-                }
-                ImGui.SameLine();
-                if (ImGui.Button("Cancel")) { _confirmRestore = null; ImGui.CloseCurrentPopup(); }
-                ImGui.EndPopup();
-            }
         }
     }
 }

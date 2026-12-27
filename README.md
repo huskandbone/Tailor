@@ -15,11 +15,15 @@ Pick a piece you're wearing (from any Penumbra mod), change it, and see it chang
 - **Jiggle:** copies the YAS jiggle from your body onto a top, bottoms, gloves or shoes, with a slider per area (butt, chest, belly, thighs...) and per part (a belt at 0%, say).
 - **Fit:** *As made*, *Tight* (leggings, bodysuits - the skin can't poke through) or *Soft* (skirts, dresses - they hang instead of hugging every curve).
 - **Refit:** a top or bottoms made for one body shape, moved onto another (another size, or another body of the same family). Pick the body by name; another body is saved as a new mod.
+- **Every size at once:** all the sizes in a mod refitted to one body in one go, saved as one new mod with the same options.
 - **Brushes:** fix clipping (a spot or the whole piece), push cloth out or pull it in, smooth weights, soften a hard edge in the breasts' bounce. They work on your character in the game too.
-- **Piercings:** with the Neolithe body installed, put its piercings on any women's top or legs.
+- **Piercings:** with the Neolithe body installed, put its piercings on any women's top or legs, with one tick and one look for each place (collarbones top, hips, back...), in any look your Neolithe has.
+- **Old piercings for new:** finds the older Neolithe piercings on your outfits and changes them for the ones your Neolithe has now, after showing you a list; one button puts them all back.
+- **Your own piercings:** a belly ring, an earring or one piece of an outfit, out of any of your mods, set in the skin of any top or legs, and kept in a list for the next outfit.
 
 **Any piece**
 - **Move, turn, size, puff out** the whole piece or one part of it, or several together - with numbers, or by dragging it on your character, with undo and redo.
+- **Pick pieces:** a buckle, a button or a strand inside a part, or several together, and move, turn or size just those - on both sides if there's a match.
 - **What it moves with:** piercings and earrings that follow your lips, brows, nose or ears.
 - **On/off switches:** give any part its own tick in Penumbra.
 
@@ -46,6 +50,7 @@ Pick a piece you're wearing (from any Penumbra mod), change it, and see it chang
 
 **Mashups**
 - Leave out any section of a hair or a piece of clothing, or add sections from another mod (any slot), trimmed to fit.
+- **Hair that fits together:** cover the holes left for ears, make added hair sway, match its shading and highlights, close the gap at the temple, and rest its layers on the hair instead of through it.
 - **Fit onto:** socks over or into shoes, sleeves over gloves - they sit right and move with what's under them.
 - Saved as a new mod, a new version each time: the mods you started from stay as they are.
 
@@ -88,7 +93,7 @@ Most things explain themselves when you hover over them.
 | --- | --- |
 | **Dress up** | Your outfit on the left; the piece you open, on the right. |
 | ↳ **Jiggle** | YAS jiggle, and how the cloth fits. |
-| ↳ **Refit** | Move a top or bottoms onto another body shape. |
+| ↳ **Refit** | Move a top or bottoms onto another body shape, one size or every size in the mod. |
 | ↳ **Edits** | Brushes (fix clipping and more); move, turn, size; what a part moves with; add pieces from another mod. |
 | ↳ **Hair / Hats** | Hair: bones, movement, weights, parts, hats, races. Hats: fit, the hat's switches, your hair under it. |
 | **My body** | The body the jiggle is copied from. |
@@ -109,11 +114,13 @@ Most things explain themselves when you hover over them.
 
 ## What's new
 
-**0.2.20** is the newest: the brushes, Fix clipping first, are on the Edits tab, and the body view shows your piece as soon as you open it.
+What each version brought, the newest first, is in the [changelog](CHANGELOG.md).
+
+Some of the earlier steps: **0.2.20** put the brushes, Fix clipping first, on the Edits tab, and the body view shows your piece as soon as you open it.
 
 **0.2.19**: long hair that moves well and keeps off your body (Held), softer clipping brushes, and a fix for skin showing through some tops after adding YAS.
 
-**0.2.12** is the first public release: the Size tab (what makes you heavy for other players, and lighter textures), backups in a folder you pick, a simpler view to start in (All options shows the rest), refits between men's bodies, tuck your hair under a hat, and add pieces from another mod. The full story is in the [changelog](CHANGELOG.md).
+**0.2.12** is the first public release: the Size tab (what makes you heavy for other players, and lighter textures), backups in a folder you pick, a simpler view to start in (All options shows the rest), refits between men's bodies, tuck your hair under a hat, and add pieces from another mod.
 
 ## Something wrong?
 

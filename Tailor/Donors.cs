@@ -31,6 +31,8 @@ public sealed class DonorSet
     public DateTime When = DateTime.MinValue;
     public int Version;                                  // goes up on every load (the session rebuilds)
     readonly Dictionary<(string from, string to), Dictionary<string, Affine>?> _chains = new();
+    // 0.2.95: the body view's worker asks for these too, while a load on the game's thread may be clearing them
+    readonly object _lock = new();
     (BodySurface src, string race, BodySurface copy)? _bodyCopy;
 
     public static readonly (string kind, string label, string pathPart)[] Kinds =
@@ -52,6 +54,7 @@ public sealed class DonorSet
         if (!_p.Penumbra.Available) { Note = "Penumbra isn't running."; return; }
         CharRace = Plugin.RaceCode(me.Customize, out _);
         var found = new List<(string kind, string label, string game, string file)>();
+        Dictionary<string, string>? names = null;      // 0.2.95: every mod's name, asked for once (it was asked for again for each piece worn)
         foreach (var (actual, games) in _p.Penumbra.AllModels())
         {
             var game = games.FirstOrDefault(g => g.EndsWith(".mdl", StringComparison.OrdinalIgnoreCase)) ?? "";
@@ -60,7 +63,7 @@ public sealed class DonorSet
                 if (!game.Contains(part, StringComparison.OrdinalIgnoreCase)) continue;
                 int have = found.Count(f => f.kind.Split('#')[0] == kind);
                 if (have > 0 && !IsGear(kind) || have >= 4) break;
-                string mod = Path.IsPathRooted(actual) ? _p.Penumbra.ModNameOf(Path.GetFullPath(actual)) : "";
+                string mod = Path.IsPathRooted(actual) ? _p.Penumbra.ModNameOf(Path.GetFullPath(actual), names ??= _p.Penumbra.ModList()) : "";
                 found.Add((have == 0 ? kind : $"{kind}#{have + 1}", $"{label} - {(mod.Length > 0 ? mod : "the game's own")}", game, Path.IsPathRooted(actual) ? actual : ""));
                 break;
             }
@@ -104,7 +107,7 @@ public sealed class DonorSet
             try { pbd = new PbdFile(pbdBytes ?? System.IO.File.ReadAllBytes(pbdFile)); } catch { }
             _p.Framework.RunOnFrameworkThread(() =>
             {
-                Models = models; Pbd = pbd; _chains.Clear(); _bodyCopy = null;
+                lock (_lock) { Models = models; Pbd = pbd; _chains.Clear(); _bodyCopy = null; }
                 Loading = false; When = DateTime.UtcNow; Version++;
                 Note = (models.Count == 0 ? "No face, ears, hair, tail or clothes models found on your character." :
                         "Found: " + string.Join(", ", models.Values.Select(m => m.Label)) + ".")
@@ -138,7 +141,7 @@ public sealed class DonorSet
             try { pbd = new PbdFile(pbdBytes ?? System.IO.File.ReadAllBytes(pbdFile)); } catch { }
             _p.Framework.RunOnFrameworkThread(() =>
             {
-                if (Pbd == null && pbd != null) { Pbd = pbd; _chains.Clear(); }
+                if (Pbd == null && pbd != null) lock (_lock) { Pbd = pbd; _chains.Clear(); }
                 _pbdLoading = false;
             });
         });
@@ -149,12 +152,16 @@ public sealed class DonorSet
     /// <summary>Per-bone matrices bending a model made for `from` onto a `to` skeleton; null = same space or unknown.</summary>
     public Dictionary<string, Affine>? Chain(string from, string to)
     {
-        if (from.Length == 0 || to.Length == 0 || from == to || Pbd == null) return null;
-        if (_chains.TryGetValue((from, to), out var c)) return c;
-        c = Pbd.Chain(RaceId(to), RaceId(from));
-        if (c != null && c.Count == 0) c = null;
-        _chains[(from, to)] = c;
-        return c;
+        if (from.Length == 0 || to.Length == 0 || from == to) return null;
+        lock (_lock)
+        {
+            if (Pbd == null) return null;
+            if (_chains.TryGetValue((from, to), out var c)) return c;
+            c = Pbd.Chain(RaceId(to), RaceId(from));
+            if (c != null && c.Count == 0) c = null;
+            _chains[(from, to)] = c;
+            return c;
+        }
     }
 
     public Func<Vector3, Dictionary<string, float>, Vector3>? Bender(string from, string to)
@@ -178,7 +185,7 @@ public sealed class DonorSet
     {
         var chain = Chain(bodyRace, CharRace);
         if (chain == null) return body;
-        if (_bodyCopy is { } bc && ReferenceEquals(bc.src, body) && bc.race == bodyRace) return bc.copy;
+        lock (_lock) if (_bodyCopy is { } bc && ReferenceEquals(bc.src, body) && bc.race == bodyRace) return bc.copy;
         var copy = new BodySurface();
         for (int i = 0; i < body.P.Count; i++)
         {
@@ -187,7 +194,7 @@ public sealed class DonorSet
         }
         copy.Tris.AddRange(body.Tris);
         copy.Build();
-        _bodyCopy = (body, bodyRace, copy);
+        lock (_lock) if (ReferenceEquals(Chain(bodyRace, CharRace), chain)) _bodyCopy = (body, bodyRace, copy);      // (not when it was loaded again meanwhile)
         return copy;
     }
 }

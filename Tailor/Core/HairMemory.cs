@@ -23,6 +23,7 @@ public sealed class SavedHair
     public EditSettings Edit = new();
     public HairBoneSettings Bones = new();
     public List<HairLockSave> Locks = new();
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public EarCoverSettings? Ear;      // 0.3.0: its ear holes covered
     public string Race = "";
     public int Set;
     public int? Est;                             // the skeleton the mod gave the hairstyle after the save (null: none)

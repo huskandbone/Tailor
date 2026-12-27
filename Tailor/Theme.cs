@@ -34,6 +34,16 @@ public static class Theme
     public static Vector4 A(Vector4 c, float a) => new(c.X, c.Y, c.Z, a);
     public static uint U(Vector4 c) => ImGui.ColorConvertFloat4ToU32(c);
 
+    /// <summary>0.2.95: a long list of rows of one height: only the ones in sight are drawn.</summary>
+    public static void Rows(int count, Action<int> row)
+    {
+        var c = ImGui.ImGuiListClipper();
+        c.Begin(count);
+        while (c.Step()) for (int i = c.DisplayStart; i < c.DisplayEnd; i++) row(i);
+        c.End();
+        c.Destroy();
+    }
+
     static readonly (ImGuiCol col, Vector4 v)[] Colors =
     {
         (ImGuiCol.Text, Cream),

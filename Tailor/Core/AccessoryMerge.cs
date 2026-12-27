@@ -102,6 +102,17 @@ public static class AccessoryMerge
         /// <summary>0.2.66, hair mashups: wear this material of the open piece instead of bringing its own (the base hair's
         /// look, so colour and shine match). Null: its own.</summary>
         public string? UseMaterial { get; init; }
+        /// <summary>0.3.0: the attributes the new part carries (an ear cover hides with the hair it was copied from); null: none.</summary>
+        public string[]? Attributes { get; init; }
+        /// <summary>0.4.0: put somewhere else on the way in (a jewel on another spot, a mirror); null: where it is in its own model.</summary>
+        public System.Numerics.Matrix4x4? Place { get; init; }
+        /// <summary>0.4.0: pieces with the same number (over 0, side by side in the list) are one: all of them go on, or none.</summary>
+        public int Whole { get; init; }
+        /// <summary>What it's called when something is said about it.</summary>
+        public string Name { get; init; } = "";
+        /// <summary>0.4.4: the look it's in, and the other ones it could have with their materials: to say which would fit when this one doesn't.</summary>
+        public string Look { get; init; } = "";
+        public IReadOnlyList<(string look, string[] materials)>? Others { get; init; }
     }
 
     /// <summary>0.2.66: the material most of a model's triangles (LOD 0) use - a hair's own hair material - or "".</summary>
@@ -124,8 +135,11 @@ public static class AccessoryMerge
         /// <summary>0.2.35: for each new mesh, which of the pieces (by number) it came from.</summary>
         public readonly List<int> NewFrom = new();
         public readonly List<string> Notes = new();
+        /// <summary>0.4.0: whole pieces that didn't go on (From.Whole).</summary>
+        public readonly HashSet<int> Refused = new();
     }
 
+    static readonly Regex BodyMaterial = new(@"^/mt_c\d{4}b\d{4}_", RegexOptions.IgnoreCase);
     /// <summary>Every race's code, as material names carry them.</summary>
     public static readonly string[] Races = { "c0101", "c0201", "c0301", "c0401", "c0501", "c0601", "c0701", "c0801", "c0901", "c1001",
                                               "c1101", "c1201", "c1301", "c1401", "c1501", "c1601", "c1701", "c1801" };
@@ -154,22 +168,45 @@ public static class AccessoryMerge
         int k = 1;
         while (m.MaterialNames.Any(n => n.Equals($"/mt_{nameRace}{rest}_tlr{k}.mtrl", StringComparison.OrdinalIgnoreCase))) k++;
         var done = new Dictionary<(string mod, string material), string>();      // a material shared by several pieces goes once
+        var ours = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // 0.4.4: when all places are taken, a new material goes where a name is that nothing is drawn with; the outfit's own stay where they are
+        var reused = new Dictionary<int, string>();
+        void Room(string name)
+        {
+            if (m.MaterialNames.Contains(name) || m.MaterialNames.Count < Jewels.MostMaterials || Jewels.SlotsOf(m).Unused is not { Count: > 0 } free) return;
+            reused.TryAdd(free[0], m.MaterialNames[free[0]]); m.RenameMaterial(free[0], name);
+        }
+        // 0.4.0: a whole piece that can't go on completely leaves nothing behind
+        void Refuse(int whole, string why)
+        {
+            if (!res.Refused.Add(whole)) return;
+            for (int i = res.NewMeshes.Count - 1; i >= 0; i--) if (pieces[res.NewFrom[i]].Whole == whole) { m.TakeOut(new[] { res.NewMeshes[i] }, out _); res.NewMeshes.RemoveAt(i); res.NewFrom.RemoveAt(i); }
+            var used = Jewels.UsedMaterials(m); foreach (var (i, was) in reused.Where(x => !used.Contains(m.MaterialNames[x.Key])).ToList()) { m.RenameMaterial(i, was); reused.Remove(i); }
+            m.DropUnused(n => ours.Contains(n) && !used.Contains(n)); res.Notes.Add(why);
+        }
         for (int pi = 0; pi < pieces.Count; pi++)
         {
-            var p = pieces[pi];
+            var p = pieces[pi]; if (p.Whole > 0 && res.Refused.Contains(p.Whole)) continue;
             var dm = p.Model.Meshes[p.Mesh];
             string mat = dm.MaterialIndex < p.Model.MaterialNames.Count ? p.Model.MaterialNames[dm.MaterialIndex] : "";
+            // 0.4.0: room for all of a whole piece, counted before any of it goes on
+            if (p.Whole > 0 && (pi == 0 || pieces[pi - 1].Whole != p.Whole))
+            {
+                var all = pieces.Skip(pi).TakeWhile(x => x.Whole == p.Whole).ToList();
+                int fresh = all.Select(x => (x.Mod, mat: x.Model.MaterialNames.ElementAtOrDefault(x.Model.Meshes[x.Mesh].MaterialIndex) ?? "")).Distinct().Count(x => !m.MaterialNames.Contains(x.mat) || !BodyMaterial.IsMatch(x.mat) ? !(done.TryGetValue(x, out var have) && m.MaterialNames.Contains(have)) : false);
+                if (Jewels.Full(m, fresh, all.SelectMany(x => x.Attributes ?? Array.Empty<string>()).Distinct().ToList(), p.Others) is { Length: > 0 } full) { Refuse(p.Whole, $"{p.Name} can't go on{(p.Look.Length > 0 ? " in " + p.Look : "")}: {full}"); continue; }
+            }
             if (p.Own) done[(p.Mod + "\0own", mat)] = mat;
             if (!string.IsNullOrEmpty(p.UseMaterial)) { done[(p.Mod + "\0use", mat)] = p.UseMaterial; }
             // 0.2.43: skin (a body material, "/mt_c0101b0001_bibo.mtrl"): the game gives it your own skin - kept by name, not copied
-            if (Regex.IsMatch(mat, @"^/mt_c\d{4}b\d{4}_", RegexOptions.IgnoreCase)) done[(p.Mod, mat)] = mat;
+            if (BodyMaterial.IsMatch(mat)) done[(p.Mod, mat)] = mat;
             if (!done.TryGetValue((p.Own ? p.Mod + "\0own" : !string.IsNullOrEmpty(p.UseMaterial) ? p.Mod + "\0use" : p.Mod, mat), out var newName))
             {
                 var mtrl = FindMaterial(p, mat, get);
-                if (mtrl == null) { res.Notes.Add($"{Short(mat)}: its material file couldn't be found, so that piece wasn't added."); continue; }
+                if (mtrl == null) { res.Notes.Add($"{Short(mat)}: its material file couldn't be found, so that piece wasn't added."); if (p.Whole > 0) Refuse(p.Whole, $"{p.Name} stays off."); continue; }
                 MtrlFile mf;
                 try { mf = MtrlFile.Read(mtrl); }
-                catch (Exception e) { res.Notes.Add($"{Short(mat)}: its material file couldn't be read ({e.Message}), so that piece wasn't added."); continue; }
+                catch (Exception e) { res.Notes.Add($"{Short(mat)}: its material file couldn't be read ({e.Message}), so that piece wasn't added."); if (p.Whole > 0) Refuse(p.Whole, $"{p.Name} stays off."); continue; }
                 // its textures: the game's stay as they are; the mod's are copied under new names
                 var re = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var t in mf.Textures.Distinct(StringComparer.OrdinalIgnoreCase))
@@ -188,13 +225,20 @@ public static class AccessoryMerge
                 k++;
             }
             var keep = p.Tris == null ? null : new HashSet<int>(p.Tris);
-            int nm = m.AppendMesh(p.Model, p.Mesh, keep == null ? null : t => keep.Contains(t), null, out var why, newName);
+            if (p.Whole > 0 && !m.MaterialNames.Contains(newName)) ours.Add(newName); if (p.Whole > 0) Room(newName);
+            int nm = m.AppendMesh(new[] { new MdlFile.MeshPart(p.Model, p.Mesh, keep == null ? null : t => keep.Contains(t), p.Attributes ?? Array.Empty<string>()) { Place = p.Place } }, out var why, newName);
+            if (nm < 0 && p.Whole > 0) { Refuse(p.Whole, $"{p.Name} can't go on: {why}."); continue; }
             if (nm < 0) { res.Notes.Add($"{Short(mat)}: couldn't be added ({why})."); continue; }
             res.NewMeshes.Add(nm); res.NewFrom.Add(pi);
         }
+        // files only a refused piece needed
+        if (res.Refused.Count > 0) foreach (var gone in ours.Where(n => !m.MaterialNames.Contains(n))) { string end = System.IO.Path.GetFileName(gone); int u = end.LastIndexOf("_tlr", StringComparison.Ordinal); if (u < 0) continue; string no = end[(u + 1)..^5]; foreach (var f in res.Files.Keys.Where(f => f.EndsWith($"_{no}.mtrl") || System.IO.Path.GetFileName(f).StartsWith(no + "_")).ToList()) res.Files.Remove(f); }
         res.Model = m.Write();
         return res;
     }
+
+    /// <summary>0.3.0: a material file as the merge finds it (HairLook).</summary>
+    public static byte[]? MaterialFile(From p, string mat, Func<string, string, (byte[]? bytes, bool fromMod)> get) => FindMaterial(p, mat, get);
 
     /// <summary>A piece's material file: by its name in a material folder of its item (v0001 first), else - as the game
     /// swaps the race in material names - the same name with the piece's own race, then any race.</summary>
@@ -245,9 +289,9 @@ public static class AccessoryMerge
 
     /// <summary>What saving a merged piece writes into its mod: the model where it is (modelRel), and the added pieces' files
     /// (game path -> bytes) under tailor_merge/, put into the game from every option that brings the model.</summary>
-    /// <param name="switches">0.2.78: the parts with an on/off switch (with tag: PartSwitches.Tag) - the options are written once, with both.</param>
+    /// <param name="switches">0.2.78: the on/off switches (PartSwitches.Attrs, with tag: PartSwitches.Tag) - the options are written once, with both.</param>
     public static SavePlan PlanSave(string modRoot, string modelRel, byte[] model, IReadOnlyDictionary<string, byte[]> files, Func<byte[], string> sha,
-                                    string tag = "", IReadOnlyDictionary<int, string>? switches = null)
+                                    string tag = "", IReadOnlyList<(string attr, string name)>? switches = null)
     {
         var plan = new SavePlan();
         var opts = new ModOptions(modRoot);

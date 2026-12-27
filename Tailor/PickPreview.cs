@@ -20,7 +20,8 @@ public sealed class PickPreview : IDisposable
     ViewSide _side = ViewSide.Front;
     PieceView? _pv; MdlFile? _pvFor;
 
-    public void Dispose() { _tex?.Dispose(); _tex = null; }
+    bool _gone;
+    public void Dispose() { _gone = true; _tex?.Dispose(); _tex = null; }
 
     /// <summary>Draws the picture (and its side buttons). hovered: the section under the mouse (-1 none).</summary>
     public void Draw(Plugin p, MdlFile model, IReadOnlyList<AccessoryMerge.Piece> pieces, IReadOnlySet<int> picked, int hovered, BodySurface? body)
@@ -46,6 +47,7 @@ public sealed class PickPreview : IDisposable
                     var img = PickPicture.Image(model, _pv, pieces, pk, hovered, body, side, W, H);
                     p.Framework.RunOnFrameworkThread(() =>
                     {
+                        if (_gone) return;
                         var old = _tex;
                         _tex = Plugin.Textures.CreateFromRaw(RawImageSpecification.Rgba32(W, H), img, "Tailor pick preview");
                         old?.Dispose();

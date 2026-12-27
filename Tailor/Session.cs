@@ -11,7 +11,7 @@ using Tailor.Core;
 
 namespace Tailor;
 
-public sealed class Session : IDisposable
+public sealed partial class Session : IDisposable
 {
     readonly Plugin _p;
     public WornModel? Item;
@@ -63,7 +63,10 @@ public sealed class Session : IDisposable
     /// <summary>0.2.2: when the last edit was made (for "not saved yet" when you change clothes).</summary>
     public DateTime? EditedAt;
     /// <summary>0.2.2: edits that aren't in the mod yet.</summary>
-    public bool Unsaved => Item != null && (Edit.Any || Was != null) && !AsSaved && (SavedAt == null || (EditedAt ?? DateTime.MinValue) > SavedAt);
+    public bool Unsaved => Item != null && (Changes || Was != null) && !AsSaved && (SavedAt == null || (EditedAt ?? DateTime.MinValue) > SavedAt);
+    /// <summary>0.4.2: something of the piece is another than in its file: an edit, a section or a piercing on or off, a switch.</summary>
+    public bool Changes => PieceChanges.Any(Edit, _openedSwitches, _merged.Count, MashOff.Count, JewelsOff.Count, MashCuts.Count, Ear.On);
+    SortedDictionary<int, string> _openedSwitches = new();
     public DateTime OpenedAt;
     public bool Busy => _task != null && !_task.IsCompleted;
     /// <summary>Your other body pieces (as they are in their mods), for matching weights where they meet this one.</summary>
@@ -387,11 +390,17 @@ public sealed class Session : IDisposable
     static string RefitKey(EditSettings e) => e.RefitFrom + ">" + e.RefitTo;
     IReadOnlyList<WornModel> _wearing = Array.Empty<WornModel>();
 
-    readonly NearestCache _cache = new();
+    NearestCache _cache = new();
+    /// <summary>0.2.95: what was worked out for the piece before goes. Work still running keeps the one it began with: emptied under it,
+    /// a preview or a save could fail or take another piece's numbers.</summary>
+    void FreshCache() { if (Busy) _cache = new(); else _cache.Clear(); }
+    int _openRun;      // goes up each time a piece is opened (the same one opened again too), so late results can tell
     BodySurface? _cacheBody;
     Task? _task;
     CancellationTokenSource? _cts;
     DateTime _changedAt = DateTime.MaxValue;
+    /// <summary>0.3.1: nothing changed that isn't shown yet.</summary>
+    public bool Settled => _changedAt == DateTime.MaxValue && !Busy;
     int _previewN;
     // 0.2.82: new names every time Tailor loads: the game keeps a skeleton it has read under its name, and a reload counted from 1 again
     readonly string _previewRun = DateTime.UtcNow.Ticks.ToString("x");
@@ -400,7 +409,7 @@ public sealed class Session : IDisposable
 
     public Session(Plugin p)
     {
-        _p = p;
+        _p = p; EverySize = new AllSizesTool(p, this); OldOnes = new OldPiercingsTool(p, this);
         _previewDir = Path.Combine(p.ConfigDir, "preview");
         Projects = new ProjectStore(p.ConfigDir);
         Directory.CreateDirectory(_previewDir);
@@ -415,6 +424,7 @@ public sealed class Session : IDisposable
     public void Open(WornModel item, IReadOnlyList<WornModel>? wearing = null, PreRead? pre = null)
     {
         Close();
+        _openRun++;
         if (wearing != null) _wearing = wearing.ToList();
         Seams = null;
         OtherSkin = null; OtherSkinLabel = "";
@@ -434,19 +444,19 @@ public sealed class Session : IDisposable
         {
             if (pre != null && pre.Path == item.FullPath) { Original = pre.Bytes; Model = pre.Model; DiskSha = pre.Sha; }
             else { Original = File.ReadAllBytes(item.FullPath); Model = MdlFile.Read(Original); DiskSha = BackupStore.Sha(Original); }
+            // 0.4.0: a save keeps many pieces of jewellery in one part of the file: each has its own while it's worked on
+            if (Jewels.Apart(Original) is var apart && !ReferenceEquals(apart, Original)) { Original = apart; Model = MdlFile.Read(apart); }
+            SavedJewels = new(); JewelsOff.Clear(); PiercingSays = ""; JewelNote = ""; JewelFrom = null; JewelSpot = null; JewelClick = false;
             _repairSaved = false;
             Item = item;
             Edit = new EditSettings { Slot = item.SlotName };
             // 0.2.74: parts an earlier save gave an on/off switch keep it
             try
             {
-                string tag = PartSwitches.Tag(item.ModDir, item.RelPath);
-                Edit.Switches = PartSwitches.Found(Model, tag);
-                if (Edit.Switches.Count > 0)
-                {
-                    var names = PartSwitches.Names(Path.Combine(_p.Penumbra.ModDirectory(), item.ModDir));
-                    foreach (int p in Edit.Switches.Keys.ToList()) if (names.TryGetValue(PartSwitches.Attr(tag, p), out var nm)) Edit.Switches[p] = nm;
-                }
+                string tag = _tag = PartSwitches.TagOf(item.ModDir, item.RelPath, Model);
+                bool jewels = Jewels.On(Model).Count > 0; var names = jewels || PartSwitches.Found(Model, tag).Count > 0 ? PartSwitches.Names(Path.Combine(_p.Penumbra.ModDirectory(), item.ModDir)) : new();
+                Edit.Switches = PartSwitches.Found(Model, tag, names);
+                SavedJewels = Jewels.On(Model).Select(j => new SavedJewel(j.mark, j.parts[0], j.parts, names.GetValueOrDefault(j.mark, "Piercing")) { Tags = Jewels.TagsOf(Model, j.parts) }).ToList();
             }
             catch { }
             var c = _p.Config;
@@ -457,11 +467,11 @@ public sealed class Session : IDisposable
             Edit.Yas.Master = Math.Clamp(c.MasterJiggle, 0f, 1f);
             foreach (var (k, v) in c.Strength)
                 if (Enum.TryParse<YasRegion>(k, out var r)) Edit.Yas.Strength[r] = Math.Clamp(v, 0f, 1f);
-            _projVer = _projWritten = 0; _openedSha = DiskSha; ProjectNote = ""; _pendingProject = null;
+            _openedSwitches = new(Edit.Switches); _projVer = _projWritten = 0; _openedSha = DiskSha; ProjectNote = ""; _pendingProject = null;
             ProjectWaiting = Projects.For(item.ModDir, item.RelPath);
             if (ProjectWaiting != null && ProjectWaiting.Summary == "no changes") ProjectWaiting = null;
             Last = null; _asOpened = new EditResult { Bytes = Original }; Error = ""; Status = NeedsRepair ? RepairHint : $"Opened {item.Label}."; SavedAt = null; OpenedAt = DateTime.UtcNow;
-            _cache.Clear();
+            FreshCache();
             _p.BodyFor(item.Race);
             // no seam matching of any kind (0.1.14)
             LoadOtherSkin(item);
@@ -478,16 +488,17 @@ public sealed class Session : IDisposable
 
     public void Close()
     {
-        if (Item != null && _projVer != _projWritten && ProjectWaiting == null) { try { WriteProject(Snapshot(), wait: true); } catch (Exception e) { Plugin.Log.Warning(e, "Tailor: couldn't keep the project"); } }
-        ProjectWaiting = null; _pendingProject = null;
-        _cts?.Cancel();
+        // (a project still being put back is on disk as it was: what's here isn't it yet)
+        if (Item != null && _projVer != _projWritten && ProjectHold.Saves(ProjectWaiting != null, _pendingProject != null, false) == ProjectHold.Goes.Project) { try { WriteProject(Snapshot(), wait: true); } catch (Exception e) { Plugin.Log.Warning(e, "Tailor: couldn't keep the project"); } }
+        ProjectWaiting = null; _pendingProject = null; _away.Clear(); _planned = null;
+        _cts?.Cancel(); ForgetExtras();
         _p.Glamourer.PutBack();                  // 0.2.34: a hairstyle worn just to see this hair goes back
         _p.Penumbra.StopPreview();
         if (Item != null) _p.Penumbra.RedrawPlayer();
         Item = null; Model = null; Last = null; _asOpened = null; ShowingOriginal = false; EditedAt = null;
         TuckOn = false; Tucked = null; _tuckKey = ""; _tuckPreview.Clear(); TuckNote = ""; TuckBusy = false;
         MergeFrom = null; MergeFiles.Clear(); MergedLabels.Clear(); _mergePreview.Clear(); _beforeMerge = null; MergeNote = "";
-        _merged.Clear(); _partsNow = new(); Piercing = null; _pierceKey = ""; PiercingNote = ""; MashOff.Clear(); MashCuts.Clear(); _cutRedo.Clear(); _mashFrom = null; MashNote = ""; Selected.Clear(); SelectedPoints.Clear(); PickNext = -1;
+        _merged.Clear(); _partsNow = new(); Piercing = null; OlderOnes = 0; _pierceKey = ""; PiercingNote = ""; MashOff.Clear(); JewelsOff.Clear(); SavedJewels = new(); JewelFrom = null; JewelClick = false; MashCuts.Clear(); _cutRedo.Clear(); _mashFrom = null; MashNote = ""; Selected.Clear(); SelectedPoints.Clear(); PickNext = -1;
     }
 
     // ------------------------------------------------------------------ 0.2.21: bones Tailor gave this hair before
@@ -520,7 +531,7 @@ public sealed class Session : IDisposable
                     Bones = s.Bones; BonesOn = s.On; KeepHairWeights = s.KeepWeights; GameSkelAuto = false;
                     if (Bones.Manual) Locks = s.Locks.Select(HairLock.FromSave).Where(l => l.Points.Count >= 2).ToList();
                     BonesFrom = found.When;
-                    _keepSource = Edit.Whole.Source;
+                    _keepSource = Edit.Whole.Source; Ear = s.Ear?.Clone() ?? new(); _earWaits = Ear.On;      // 0.3.0: covered again once your bones are read (it starts from the hair before them)
                     _repairSaved = true;
                     _savedState = State(); AsSaved = true;
                 }
@@ -534,13 +545,13 @@ public sealed class Session : IDisposable
     void StartFrom(HairWas? was, byte[] bytes, MdlFile model)
     {
         Was = was; Original = bytes; Model = model;
-        _src.Clear(); _cache.Clear(); _boneTpl = null; _boneTplFor = ""; _boneWant = ""; _wasSkel = -1;
+        _src.Clear(); FreshCache(); _boneTpl = null; _boneTplFor = ""; _boneWant = ""; _wasSkel = -1;
         GameFits = null; _gameFitsRig = null; HairCheckAsOpened = null; Rig = null;
     }
 
     SavedHair Saveable(EditSettings e) => new()
     {
-        On = BonesOn, KeepWeights = KeepHairWeights, Edit = e, Bones = Bones.Clone(), Locks = Bones.Manual ? Locks.Select(l => l.ToSave()).ToList() : new(),
+        On = BonesOn, KeepWeights = KeepHairWeights, Edit = e, Bones = Bones.Clone(), Locks = Bones.Manual ? Locks.Select(l => l.ToSave()).ToList() : new(), Ear = Ear.On ? Ear.Clone() : null,
     };
     string State() => Saveable(Edit).ToJson();
 
@@ -672,6 +683,7 @@ public sealed class Session : IDisposable
                 Rig = rig; RigBusy = false; HairCheckAsOpened = check;
                 RigNote = note.Length > 0 ? note : "";
                 if (BonesOn || Bones.Tuned) { _boneWant = ""; UpdateBones(); }
+                if (_earWaits) { _earWaits = false; if (Ear.On && !MergeBusy) { Rebuild("ear holes covered"); return; } }
                 Changed();
             });
         });
@@ -1310,19 +1322,14 @@ public sealed class Session : IDisposable
         try { return ClothMashup.BodyPartOf(m); } catch (Exception e) { Plugin.Log.Warning(e, "Tailor: couldn't tell what this accessory lies on"); return ""; }
     }
 
-    /// <summary>Your body mod's shapes for this piece's slot, and which the piece fits best (in the background).</summary>
-    void LoadSizes(WornModel item)
+    /// <summary>The body you wear for one half (Chest, Legs): its mod's folder, its model in it ("" with no modded one), and the bare
+    /// model a piece of this race goes over. The worn body's shapes come first; 0.2.77: every other body you have is found by itself.</summary>
+    public (string root, string rel, string gamePath) WornShape(string part, string race, string modDir)
     {
-        RefitPart = PartToRefit(item);
-        string code = RefitPart == "Chest" ? "top" : RefitPart == "Legs" ? "dwn" : "";
-        if (code.Length == 0) return;
-        string modDir = _p.Penumbra.ModDirectory();
-        if (modDir.Length == 0) return;
-        // the worn body's shapes come first, when there's a modded one; 0.2.77: every other body you have is found by itself
-        string root = "", rel = "", gamePath = BodyFinder.BarePathFor(item.Race, code);
+        string root = "", rel = "", gamePath = BodyFinder.BarePathFor(race, part == "Chest" ? "top" : "dwn");
         if (_p.Config.BodyWorn)
         {
-            var wb = _p.WornBody.Where(w => w.Slot == RefitPart).OrderBy(w => w.Race == item.Race ? 0 : 1).FirstOrDefault();
+            var wb = _p.WornBody.Where(w => w.Slot == part).OrderBy(w => w.Race == race ? 0 : 1).FirstOrDefault();
             if (wb != null)
             {
                 var full = Path.GetFullPath(wb.File);
@@ -1332,10 +1339,22 @@ public sealed class Session : IDisposable
                 if (cut > 0) { root = Path.Combine(modDir, inside.Substring(0, cut)); rel = inside.Substring(cut + 1); gamePath = wb.GamePath; }
             }
         }
-        else if (_p.Config.BodyModDir.Length > 0 && _p.Config.BodyFiles.FirstOrDefault(x => BodySurface.SlotOfName(x) == RefitPart) is { } f)
+        else if (_p.Config.BodyModDir.Length > 0 && _p.Config.BodyFiles.FirstOrDefault(x => BodySurface.SlotOfName(x) == part) is { } f)
         {
             root = Path.Combine(modDir, _p.Config.BodyModDir); rel = f.Replace('\\', '/');
         }
+        return (root, rel, gamePath);
+    }
+
+    /// <summary>Your body mod's shapes for this piece's slot, and which the piece fits best (in the background).</summary>
+    void LoadSizes(WornModel item)
+    {
+        RefitPart = PartToRefit(item);
+        string code = RefitPart == "Chest" ? "top" : RefitPart == "Legs" ? "dwn" : "";
+        if (code.Length == 0) return;
+        string modDir = _p.Penumbra.ModDirectory();
+        if (modDir.Length == 0) return;
+        var (root, rel, gamePath) = WornShape(RefitPart, item.Race, modDir);
         var piece = Model;
         if (piece == null) return;
         SizesBusy = true;
@@ -1550,18 +1569,29 @@ public sealed class Session : IDisposable
     public void LoadMergeFrom(string modDir, string modName, ModModel mm)
     {
         var c = new MergeChoice { ModDir = modDir, ModName = modName, RelPath = mm.RelPath, GamePath = mm.GamePaths.FirstOrDefault() ?? "" };
+        // 0.2.95: read and cut into its pieces off the game's frame
+        var wait = MergeFrom = new MergeChoice { ModDir = modDir, ModName = modName, RelPath = c.RelPath, GamePath = c.GamePath, Note = "Reading the mod..." };
+        string file = Path.Combine(_p.Penumbra.ModDirectory(), modDir, mm.RelPath); bool isGear = IsGear;
+        Task.Run(() =>
+        {
+            Cut(c, file, isGear);
+            _p.Framework.RunOnFrameworkThread(() => { if (MergeFrom == wait) MergeFrom = c; });
+        });
+    }
+
+    static void Cut(MergeChoice c, string file, bool isGear)
+    {
         try
         {
-            c.Model = MdlFile.Read(File.ReadAllBytes(Path.Combine(_p.Penumbra.ModDirectory(), modDir, mm.RelPath)));
+            c.Model = MdlFile.Read(File.ReadAllBytes(file));
             c.Hair = AccessoryMerge.IsHair(c.GamePath);
             bool gear = System.Text.RegularExpressions.Regex.IsMatch(c.GamePath.Replace('\\', '/'), @"^chara/equipment/e\d{4}/", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-            c.Pieces = c.Hair ? HairMashup.Sections(c.Model) : gear && IsGear ? ClothMashup.Sections(c.Model) : AccessoryMerge.Pieces(c.Model);
+            c.Pieces = c.Hair ? HairMashup.Sections(c.Model) : gear && isGear ? ClothMashup.Sections(c.Model) : AccessoryMerge.Pieces(c.Model);
             // 0.2.43: pieces from a mod made for another body type may not line up (no reliable way to tell from the file)
-            if (IsGear && !c.Hair) c.BodyNote = "If that mod is made for another body type than this one, its pieces may not line up: the Size tab's refit can fix that after.";
+            if (isGear && !c.Hair) c.BodyNote = "If that mod is made for another body type than this one, its pieces may not line up: the Size tab's refit can fix that after.";
             if (c.Pieces.Count == 0) c.Note = "This model has no parts to add.";
         }
         catch (Exception e) { c.Note = "Couldn't read that model: " + e.Message; }
-        MergeFrom = c;
     }
 
     /// <summary>Adds the ticked pieces to the open piece (each a part of its own), with copies of their materials and the
@@ -1576,112 +1606,12 @@ public sealed class Session : IDisposable
             string nm = p.Name.Length > 0 ? p.Name : p.Label;
             // 0.2.33: an added hair section starts as "front only" when it's bangs or a front lock
             bool front = c.Hair && (nm.Contains("bangs") || nm.Contains("front"));
-            _merged.Add(new MashAdd { Src = c.Model, SrcFile = Path.Combine(_p.Penumbra.ModDirectory(), c.ModDir, c.RelPath), GamePath = c.GamePath, Mesh = p.Mesh, ModDir = c.ModDir, Tris = p.Tris, Name = $"{nm} ({c.ModName})", Hair = c.Hair, FrontOnly = front,
+            PutAdd(new MashAdd { Src = c.Model, SrcFile = Path.Combine(_p.Penumbra.ModDirectory(), c.ModDir, c.RelPath), GamePath = c.GamePath, Mesh = p.Mesh, ModDir = c.ModDir, Tris = p.Tris, Name = $"{nm} ({c.ModName})", Hair = c.Hair, FrontOnly = front,
                                       NoScalp = c.Hair && nm.Contains("bangs", StringComparison.OrdinalIgnoreCase) });
         }
         MergedLabels.Add($"{picked.Count} from {c.ModName}");
         c.Picked.Clear();
         Rebuild($"{picked.Count} piece(s) from {c.ModName}");
-    }
-
-    // ---------------------------------------------------------------- 0.2.78: Neolithe's piercings on this piece
-    /// <summary>The piercings this piece can take (null: not looked for yet).</summary>
-    public List<Piercings.Offer>? Piercing;
-    public bool PiercingBusy;
-    public string PiercingNote = "";
-    string _pierceKey = ""; object? _pierceFrom; string _pierceMod = "";
-    /// <summary>Tops and legs for women (Neolithe is a women's body; Lalafells have their own).</summary>
-    public bool TakesPiercings => Item != null && IsGear && Item.SlotName is "Chest" or "Legs" && BodyFinder.IsWomens(Item!.Race) && !Item.Race.StartsWith("c12", StringComparison.OrdinalIgnoreCase);
-
-    /// <summary>The shape the piece fits: the one picked (or found) on the Size tab, else the closest.</summary>
-    public SizeOption? FitsShape => Sizes.FirstOrDefault(o => string.Equals(o.Key, Edit.RefitFrom, StringComparison.OrdinalIgnoreCase)) ?? (MadeFor.Count > 0 && MadeFor[0].idx < Sizes.Count ? Sizes[MadeFor[0].idx] : null);
-
-    /// <summary>Called while the list is open: looks for the piercings off the game's frame, again when the piece or its shape changes.</summary>
-    public void WantPiercings()
-    {
-        if (!TakesPiercings || PiercingBusy || SizesBusy || MergeBusy || FitsShape is not { } fits) return;
-        var pristine = _beforeMerge ?? Original;
-        if (pristine == null || (_pierceKey == fits.Key && ReferenceEquals(_pierceFrom, pristine))) return;
-        var item = Item; string root = _sizesRoot, modDir = _sizesModDir, gp = _sizesGamePath; var sizes = Sizes; var packs = _sizesPacks.ToList();
-        PiercingBusy = true; _pierceKey = fits.Key; _pierceFrom = pristine;
-        Task.Run(() =>
-        {
-            var found = new List<Piercings.Offer>(); string err = "", mod = "";
-            try
-            {
-                found = Piercings.For(MdlFile.Read(pristine), modDir, root, sizes, fits, gp, packs, Path.Combine(_p.ConfigDir, "piercings"));
-                mod = packs.Select(p => p.Dir).FirstOrDefault(d => { try { return Piercings.HasLook(new ModOptions(Path.Combine(modDir, d))); } catch { return false; } }) ?? "";
-            }
-            catch (Exception e) { err = e.Message; Plugin.Log.Warning(e, "Tailor: couldn't look for the piercings"); }
-            _p.Framework.RunOnFrameworkThread(() =>
-            {
-                PiercingBusy = false;
-                if (Item != item) return;
-                _pierceMod = mod; Piercing = found;
-                PiercingNote = err.Length > 0 ? "Couldn't look for the piercings: " + err : "";
-                // the shape it fits was changed after some went on: they move to where they are on the new one
-                bool moved = false;
-                foreach (var a in _merged.Where(a => a.IsPiercing))
-                    if (found.FirstOrDefault(o => o.Kind.Key == a.Piercing) is { } o && !string.Equals(o.File, a.SrcFile, StringComparison.OrdinalIgnoreCase)) { Take(a, o); moved = true; }
-                if (moved) Rebuild("piercings moved");
-            });
-        });
-    }
-    void Take(MashAdd a, Piercings.Offer o) { a.Src = o.Src; a.SrcFile = o.File; a.GamePath = o.GamePath; a.Mesh = o.Mesh; a.Tris = o.Tris; a.ModDir = _pierceMod; }
-
-    public MashAdd? PiercingOn(Piercings.Kind k) => _merged.FirstOrDefault(a => a.Piercing == k.Key);
-    public bool IsPiercingPart(int part) => _merged.Any(a => a.IsPiercing && a.Part == part);
-    public int PiercingCount => _merged.Count(a => a.IsPiercing);
-
-    /// <summary>Puts a piercing on, as a part of its own with a switch in Penumbra, or takes it off.</summary>
-    public void SetPiercing(Piercings.Offer o, bool on)
-    {
-        if (MergeBusy || Item == null) return;
-        var had = PiercingOn(o.Kind);
-        if (on == (had != null)) return;
-        if (had != null) _merged.Remove(had);
-        else { var a = new MashAdd { Name = $"Piercing: {o.Kind.Name}", Piercing = o.Kind.Key, NewSwitch = true }; Take(a, o); _merged.Add(a); }
-        Rebuild(on ? "piercing on" : "piercing off");
-    }
-
-    void PiercingsIn(List<MashAdd> adds, List<string>? notes)
-    {
-        foreach (var a in adds.Where(a => a.IsPiercing && a.NewSwitch && a.Part >= 0)) { a.NewSwitch = false; Edit.Switches[a.Part] = a.Name; }
-        var off = adds.Where(a => a.IsPiercing && a.Part < 0).ToList();
-        if (off.Count == 0) { if (adds.Any(a => a.IsPiercing)) PiercingNote = ""; return; }
-        PiercingNote = "Couldn't go on this piece: " + string.Join(", ", off.Select(a => a.Name.Replace("Piercing: ", ""))) + "." + (notes?.Count > 0 ? " " + string.Join(" ", notes.Distinct()) : "");
-        foreach (var a in off) _merged.Remove(a);
-    }
-    /// <summary>After Reset all edits: the piercings stay on, so they get their switches back.</summary>
-    public void SwitchPiercingsAgain() { foreach (var a in _merged.Where(a => a.IsPiercing && a.Part >= 0)) Edit.Switches[a.Part] = a.Name; }
-
-    /// <summary>Whether a Neolithe mod is on that gives the piercings their look.</summary>
-    public bool PiercingLookOn
-    {
-        get
-        {
-            if (Environment.TickCount64 - _lookAt < 3000) return _lookOn;
-            _lookAt = Environment.TickCount64;
-            var f = _p.Penumbra.ResolvePlayer(Piercings.MaterialPath);
-            // our own preview's copy doesn't count
-            return _lookOn = Path.IsPathRooted(f) && File.Exists(f) && !Path.GetFullPath(f).StartsWith(Path.GetFullPath(_previewDir), StringComparison.OrdinalIgnoreCase);
-        }
-    }
-    bool _lookOn; long _lookAt = -10000;
-    public string PiercingColour = "";
-
-    /// <summary>The look the piercings need to bring themselves: none while a Neolithe mod is on (they follow the colour picked there).</summary>
-    Dictionary<string, byte[]> PierceLook(List<MashAdd> adds)
-    {
-        if (!adds.Any(a => a.IsPiercing) || PiercingLookOn) return new();
-        string mod = adds.First(a => a.IsPiercing).ModDir;
-        if (mod.Length == 0) return new();
-        try
-        {
-            var picked = _p.Penumbra.PlayerCollection() is { } c ? _p.Penumbra.ModSettings(c.id, mod)?.choices : null;
-            return Piercings.Look(Path.Combine(_p.Penumbra.ModDirectory(), mod), picked, out PiercingColour);
-        }
-        catch (Exception e) { Plugin.Log.Warning(e, "Tailor: couldn't read the piercings' look"); return new(); }
     }
 
     /// <summary>0.2.29, hair mashups: the open hair's own sections (as it was opened), and the ones left out.</summary>
@@ -1693,13 +1623,15 @@ public sealed class Session : IDisposable
             if (pristine == null || !(IsHair || IsGear)) return new();
             if (!ReferenceEquals(_mashFrom, pristine))
             {
-                try { _mashSections = IsHair ? HairMashup.Sections(MdlFile.Read(pristine)) : ClothMashup.Sections(MdlFile.Read(pristine)); }
+                try { _mashSections = IsHair ? HairMashup.Sections(MdlFile.Read(pristine)) : SectionsOf(pristine); }
                 catch (Exception e) { Plugin.Log.Warning(e, "Tailor: couldn't cut the hair into sections"); _mashSections = new(); }
                 _mashFrom = pristine;
             }
             return _mashSections;
         }
     }
+    /// <summary>An outfit's sections, without the jewellery put on it (that has a list of its own).</summary>
+    static List<AccessoryMerge.Piece> SectionsOf(byte[] model) { var m = MdlFile.Read(model); return ClothMashup.Sections(m).Where(p => Jewels.MarkOf(m, p.Mesh).Length == 0).ToList(); }
     List<AccessoryMerge.Piece> _mashSections = new();
     object? _mashFrom;
     System.Threading.Tasks.Task<List<AccessoryMerge.Piece>>? _mashTask;
@@ -1716,7 +1648,7 @@ public sealed class Session : IDisposable
         {
             bool hair = IsHair;
             _mashTaskFrom = pristine;
-            _mashTask = Task.Run(() => hair ? HairMashup.Sections(MdlFile.Read(pristine)) : ClothMashup.Sections(MdlFile.Read(pristine)));
+            _mashTask = Task.Run(() => hair ? HairMashup.Sections(MdlFile.Read(pristine)) : SectionsOf(pristine));
         }
         if (!_mashTask.IsCompleted) { secs = new(); return false; }
         if (_mashTask.IsCompletedSuccessfully) { _mashSections = _mashTask.Result; _mashFrom = pristine; }
@@ -1805,6 +1737,7 @@ public sealed class Session : IDisposable
         var lm = Model.LodMeshes(0).ToList();
         if (part < 0 || part >= lm.Count) return;
         // 0.2.65: on an added section too (they come out of it as one of their own); not on a section of this piece moved on its own
+        if (IsEarCover(part)) { SelectNote = "That's an ear cover: it's made again from this hair, so its strands can't be picked. Change it under Ear holes on the Mashup tab."; return; }
         if (part >= OwnPartCount && !_merged.Any(x => x.Part == part && !x.Own))
         { SelectNote = "That section was made a part of its own: untick Move on its own to pick strands in it."; return; }
         var tris = HairMashup.PieceAt(Model, lm[part], vertex, radius);
@@ -1844,11 +1777,11 @@ public sealed class Session : IDisposable
                 if (src2.Count == 0) continue;
                 var rest = (a.Tris ?? Enumerable.Range(0, a.Src.ReadIndices(a.Mesh).Length / 3).ToArray()).Where(t => !src2.Contains(t)).ToArray();
                 a.Tris = rest;
-                _merged.Add(new MashAdd { Src = a.Src, SrcFile = a.SrcFile, GamePath = a.GamePath, Mesh = a.Mesh, ModDir = a.ModDir, Hair = a.Hair,
+                PutAdd(new MashAdd { Src = a.Src, SrcFile = a.SrcFile, GamePath = a.GamePath, Mesh = a.Mesh, ModDir = a.ModDir, Hair = a.Hair,
                                           Tris = src2.OrderBy(t => t).ToArray(), Name = $"Picked {++n} (from {a.Name})", PickedFrom = a.Name });
                 continue;
             }
-            _merged.Add(new MashAdd { Src = src, GamePath = Item.GamePaths.FirstOrDefault() ?? "", Mesh = lm[part], ModDir = Item.ModDir,
+            PutAdd(new MashAdd { Src = src, GamePath = Item.GamePaths.FirstOrDefault() ?? "", Mesh = lm[part], ModDir = Item.ModDir,
                                       Tris = tris.OrderBy(t => t).ToArray(), Name = $"Picked {++n} (from part {part + 1})", Hair = IsHair, Picked = true });
         }
         _pickLast = true;
@@ -1892,12 +1825,25 @@ public sealed class Session : IDisposable
         public string PickedFrom = "";             // 0.2.65: picked out of an ADDED section (its name): an added section itself
         public bool OwnLook;                       // 0.2.66: an added hair section keeps its own material (default: the base hair's)
         public bool OnBaseBones;                   // 0.2.67: rides this hair's bones (default: brings the ones it came with)
+        public bool Sway; public float SwayMuch = 1f; public string SwaySays = "";      // 0.3.0: made to sway on bones of its own (AddedSway)
+        public bool Match; public float MatchShade = 1f, MatchHigh = 1f; public string MatchSays = "";      // 0.3.0: its own look, matched to this hair's (HairLook)
         public string Brings = "";                 // 0.2.67: the skeletons it brought ("h0150"), "" = none / on this hair's
         public int[]? KeptTris;                    // 0.2.65: the source triangles it went in with, in order (null = all of the mesh)
         public string Piercing = "";               // 0.2.78: one of Neolithe's piercings (Piercings.Kind.Key)
-        public bool IsPiercing => Piercing.Length > 0;
+        // 0.4.0: a whole piece of jewellery (its mark's number, over 0): all its parts, and its spot and look, or (your own) what it is and where it was put
+        public int Jewel; public IReadOnlyList<Piercings.Bits> Bits = Array.Empty<Piercings.Bits>(); public string Spot = "", Look = "", ModName = "", PieceName = "", SwitchName = ""; public System.Numerics.Matrix4x4? Place;
+        public bool Group;                         // 0.4.4: one of the body's groups, whole: one mark for all its single pieces (their places are with the Bits)
+        public string LookName = ""; public IReadOnlyList<(string look, string[] materials)>? Others;      // what to say when there's no room for it
+        public string[] Tags = Array.Empty<string>();      // 0.4.2: the outfit's own names on the piece it stands in for (its maker's switches)
+        public int WasLead = -1;                   // the part a saved piece was, which this is in another look
+        public bool IsPiercing => Piercing.Length > 0 || Jewel > 0;
+        /// <summary>How many parts of the model it is, side by side from Part on.</summary>
+        public int PartsWide => Jewel > 0 ? Math.Max(1, Bits.Count) : 1;
+        public Action KeepJewel() { var (src, file, gp, dir, mesh, tris, bits, spot, look, name, place, part) = (Src, SrcFile, GamePath, ModDir, Mesh, Tris, Bits, Spot, Look, Name, Place, Part); return () => (Src, SrcFile, GamePath, ModDir, Mesh, Tris, Bits, Spot, Look, Name, Place, Part) = (src, file, gp, dir, mesh, tris, bits, spot, look, name, place, part); }
+        public EditSettings? Later;                // 0.3.2: its file was missing until now: what was done to it, for once it has its number
         public bool NewSwitch;                     // just added: it gets its switch when it's on
-        public bool Own => Section >= 0 || Picked;
+        public bool Cover;                         // 0.3.0: an ear hole's cover, made from this hair again each time (never in _merged)
+        public bool Own => Section >= 0 || Picked || Cover;
         public int Part = -1;                      // the part it is now (LOD 0 number), -1 = not added
     }
     readonly List<MashAdd> _merged = new();
@@ -1985,7 +1931,7 @@ public sealed class Session : IDisposable
             var pristine = _beforeMerge ?? Original;
             if (pristine == null) return;
             var sc = secs[i];
-            _merged.Add(new MashAdd { Src = MdlFile.Read(pristine), GamePath = Item.GamePaths.FirstOrDefault() ?? "", Mesh = sc.Mesh, ModDir = Item.ModDir,
+            PutAdd(new MashAdd { Src = MdlFile.Read(pristine), GamePath = Item.GamePaths.FirstOrDefault() ?? "", Mesh = sc.Mesh, ModDir = Item.ModDir,
                                       Tris = sc.Tris, Name = sc.Name, Hair = true, Section = i });
         }
         else _merged.Remove(had!);
@@ -2001,6 +1947,11 @@ public sealed class Session : IDisposable
 
     /// <summary>0.2.78: the added parts by number, as the settings have them (null: an opened project's, whose settings have them already).</summary>
     Dictionary<int, MashAdd>? _partsNow = new();
+    /// <summary>The added sections that are parts, in their order.</summary>
+    List<MashAdd> Parts() => _merged.Where(a => !a.Own || !MashOff.Contains(a.Section)).ToList();
+    List<MashAdd>? _planned;                       // 0.3.2: the ones a project's settings were numbered for, until they're on the piece
+    readonly List<AwayAdd> _away = new();          // 0.3.2: the project's sections whose file isn't in the mods now
+    string _pickedNote = "";
     /// <summary>The open piece made again from how it was opened: its own sections that are left out folded away, then every
     /// added piece appended (the same order each time, so parts keep their numbers and their edits).</summary>
     void Rebuild(string what)
@@ -2010,11 +1961,14 @@ public sealed class Session : IDisposable
         if (item == null || pristine == null) return;
         string gp = item.GamePaths.FirstOrDefault() ?? "";
         string modDirAll = _p.Penumbra.ModDirectory();
-        var adds = _merged.Where(a => !a.Own || !MashOff.Contains(a.Section)).ToList();
+        var adds = Parts(); var offJewels = new HashSet<int>();
         var off = MashOff.Concat(adds.Where(a => a.Section >= 0).Select(a => a.Section)).Distinct().Where(i => i >= 0 && i < MashSections.Count).Select(i => MashSections[i]).ToList();
         // 0.2.38: picked strands come out of their own part (and go back in as a part of their own)
         foreach (var a in adds.Where(a => a.Picked && a.Tris != null)) off.Add(new AccessoryMerge.Piece(a.Mesh, "", a.Tris!.Length, Array.Empty<string>()) { Tris = a.Tris });
         int leftOut = MashOff.Count;
+        // 0.4.0: jewellery an earlier save put on, taken off (or on again in another look)
+        foreach (var j in SavedJewels.Where(j => JewelsOff.Contains(j.Mark))) offJewels.UnionWith(j.Parts);
+        string tag = _tag, shapeFile = FitsShape is { } fitsNow ? FileOfShape(fitsNow) : "";
         var flags = adds.Select(a => (a.FrontOnly, a.ShortOnly, a.NoScalp, a.SideOnly)).ToList();
         var fromAdd = new List<int>();
         bool hair = IsHair;
@@ -2023,16 +1977,22 @@ public sealed class Session : IDisposable
         var froms = new List<AccessoryMerge.From>();
         // 0.2.67: added hair brings the bones it came with. 0.2.90: from the skeleton its own mod loads, under names of their own
         bool Self(MashAdd a) => a.ModDir == item.ModDir && a.GamePath == gp && a.SrcFile.Length == 0;
-        bool Brings(MashAdd a) => hair && a.Hair && !a.Own && !a.OnBaseBones && !Self(a);
+        bool Brings(MashAdd a) => hair && a.Hair && !a.Own && !a.OnBaseBones && !Self(a) && !Sways(a);
+        var sway = adds.Where(a => hair && a.Hair && !a.Own && a.Sway).ToDictionary(a => a, a => a.SwayMuch); bool Sways(MashAdd a) => sway.ContainsKey(a);      // 0.3.0: made to sway on bones made for it
         string rigRace = Rig?.Race ?? "";
         var mash = new MashBones(MdlFile.Read(pristine).BoneNames);
-        var join = adds.Any(Brings) ? MashJoin() : null;
+        var join = adds.Any(Brings) || sway.Count > 0 ? MashJoin() : null; var swayRig = Rig; string swayRace = rigRace; var swaySays = new Dictionary<MashAdd, string>();
+        var match = adds.Where(a => hair && a.Hair && !a.Own && a.OwnLook && a.Match).ToDictionary(a => a, a => (a.MatchShade, a.MatchHigh)); var matchSays = new Dictionary<MashAdd, string>();
         var brought = new Dictionary<MashAdd, (string says, bool all)>();
-        var pierceLook = PierceLook(adds);
-        MergeBusy = true; MergeNote = "Making it...";
+        var packs = _sizesPacks.Select(p => p.Dir).ToList(); var packPicks = new Dictionary<string, Dictionary<string, List<string>>>(StringComparer.OrdinalIgnoreCase);
+        if (adds.Any(a => a.IsPiercing) && _p.Penumbra.PlayerCollection() is { } pc) foreach (var d in packs.Concat(adds.Where(a => a.IsPiercing).Select(a => a.ModDir)).Where(d => d.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase)) if (_p.Penumbra.ModSettings(pc.id, d) is { } ms) packPicks[d] = ms.choices;
+        MergeBusy = true; MergeNote = "Making it..."; int run = _openRun;
+        var ear = hair && Ear.On ? Ear.Clone() : null; var earRig = Rig; EarCover.Result? eared = null; var stop = NewExtras();     // 0.3.0: Stop, or closing the piece, ends the new steps
         Task.Run(() =>
         {
             AccessoryMerge.Result? r = null; byte[]? start = null; string err = "";
+            byte[]? made = null; MdlFile? newModel = null; bool same = false, stopped = false; int[] sides = Array.Empty<int>();
+            var files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase); Dictionary<string, string> shown = new();
             try
             {
                 start = pristine;
@@ -2045,6 +2005,12 @@ public sealed class Session : IDisposable
                 {
                     var a = adds[i];
                     int[]? tris = a.Tris;
+                    if (a.Jewel > 0)
+                    {
+                        a.All = a.Kept = -1; a.Part = -1; a.KeptTris = null;
+                        foreach (var b in a.Bits) { froms.Add(new AccessoryMerge.From(a.Src, a.GamePath, b.Mesh, a.ModDir) { Tris = b.Tris, Attributes = Jewels.Names(Jewels.Mark(tag, a.Jewel, a.Group), a.Tags), Place = b.Place ?? a.Place, Whole = i + 1, Name = a.Name.Replace("Piercing: ", ""), Look = a.LookName, Others = a.Others }); fromAdd.Add(i); }
+                        continue;
+                    }
                     if (a.Hair && !a.Own && tris != null && (flags[i].FrontOnly || flags[i].ShortOnly || flags[i].NoScalp || flags[i].SideOnly))
                     {
                         if (!heads.TryGetValue(a.Src, out var h)) heads[a.Src] = h = HairMashup.HeadOf(a.Src);
@@ -2081,6 +2047,7 @@ public sealed class Session : IDisposable
                         if (cut.Count > 0) off.Add(new AccessoryMerge.Piece(mi, "", cut.Count, Array.Empty<string>()) { Tris = cut.ToArray() });
                     }
                 }
+                if (offJewels.Count > 0) { var pm = MdlFile.Read(pristine); var lod = pm.LodMeshes(0).ToList(); foreach (int k in offJewels.Where(k => k < lod.Count)) off.Add(new AccessoryMerge.Piece(lod[k], "", 0, Array.Empty<string>()) { Tris = Enumerable.Range(0, (int)pm.Meshes[lod[k]].IndexCount / 3).ToArray() }); }
                 if (off.Count > 0) { var m = MdlFile.Read(pristine); HairMashup.LeaveOut(m, off); start = m.Write(); }
                 if (froms.Count > 0)
                 {
@@ -2124,34 +2091,64 @@ public sealed class Session : IDisposable
                             mash = new MashBones(Array.Empty<string>()); brought.Clear();
                             for (int j = 0; j < froms.Count; j++) froms[j] = froms[j] with { Model = adds[fromAdd[j]].Src };
                         }
+                    if (sway.Count > 0) MakeSway(adds, froms, fromAdd, sway, swayRig, swayRace, join, ref mash, brought, swaySays, stop);
                     r = AccessoryMerge.Merge(start, gp, froms, Get, homes);
+                    if (adds.Any(a => a.Jewel > 0)) r.Model = Riding(r.Model, shapeFile);
+                    if (match.Count > 0) MatchLooks(r, gp, item.ModDir, adds, fromAdd, match, Get, matchSays, stop);
                 }
+                // 0.3.0: the ear holes covered, from the hair as it is with everything above done
+                if (ear != null) ExtraStep = "Covering the ear holes...";
+                if (ear != null) start = WithEarCover(r?.Model ?? start, gp, item.ModDir, ear, earRig, stop, out eared, out sides);
+                stop.ThrowIfCancellationRequested();
+                // 0.2.95: the new model taken apart and its preview files written here, not on the game's frame
+                same = off.Count == 0 && froms.Count == 0 && sides.Length == 0;
+                made = same ? pristine : sides.Length > 0 ? start : r?.Model ?? start;
+                newModel = MdlFile.Read(made);
+                if (r != null) foreach (var (g, b) in r.Files) files[g] = b;
+                if (adds.Any(a => a.IsPiercing)) foreach (var (g, b) in PierceLook(adds, modDirAll, packs, packPicks)) files.TryAdd(g, b);
+                shown = WriteMergePreview(files);
             }
+            catch (OperationCanceledException) { stopped = true; err = "stopped"; }
             catch (Exception e) { err = e.Message; Plugin.Log.Warning(e, "Tailor: couldn't make the mashup"); }
             _p.Framework.RunOnFrameworkThread(() =>
             {
                 MergeBusy = false;
-                if (Item != item) return;
-                if (start == null || (froms.Count > 0 && r == null)) { MergeNote = "Not changed" + (err.Length > 0 ? ": " + err : "."); return; }
-                bool same = off.Count == 0 && froms.Count == 0;
+                if (Item != item || _openRun != run) return;
+                if (start == null || newModel == null || made == null || (froms.Count > 0 && r == null)) 
+                {
+                    MergeNote = "Not changed" + (err.Length > 0 ? ": " + err : "."); ExtraStep = ""; if (stopped) ExtrasStopped();
+                    else if (IsGear && !_hold.Open) { (_made.Now ?? new Choices(null)).PutBack(this); PiercingNote = adds.Any(a => a.IsPiercing) ? MergeNote : PiercingNote; }
+                    PartsAgain();
+                    if (_hold.Open) MergeNote = ProjectNote = _hold.Said(stopped, stopped ? "" : err, hair); return;
+                }
+                // 0.4.0: a piece that doesn't fit any more: everything stays as it was, and the window says what's full (a project puts on what fits)
+                if (r is { Refused.Count: > 0 } && !_hold.Open) { ExtraStep = ""; (_made.Now ?? new Choices(null)).PutBack(this); PartsAgain(); PiercingNote = JewelNote = string.Join(" ", r.Notes.Distinct()); PiercingSays = ""; MergeNote = "Not changed."; return; }
+                ExtrasDone();
+                var covers = CoversIn(sides, ownParts + (r?.NewMeshes.Count ?? 0)); var placed = adds.Concat(covers).ToList();
                 int ownNow = adds.Count(a => a.Own && a.Part >= 0);
-                Original = same ? pristine : r?.Model ?? start;
+                Original = made;
                 _beforeMerge = same ? null : pristine;
-                Model = MdlFile.Read(Original);
-                _cache.Clear();
+                Model = newModel;
+                FreshCache();
                 MergeFiles.Clear();
-                if (r != null) foreach (var (g, b) in r.Files) MergeFiles[g] = b;
+                foreach (var (g, b) in files) MergeFiles[g] = b;
+                _mergePreview.Clear();
+                foreach (var (g, f) in shown) _mergePreview[g] = f;
+                ClearMergePreview(shown);
                 ClearSelection();
                 // added hair: its weights on the other hair's bones go onto this hair's (Moved), unless set already
                 int parts = Model.LodMeshes(0).Count();
                 // 0.2.35: which part each one is now (this hair's own sections keep their own weights)
-                if (r != null) for (int j = 0; j < r.NewFrom.Count && j < r.NewMeshes.Count; j++) adds[fromAdd[r.NewFrom[j]]].Part = ownParts + j;
+                if (r != null) for (int j = 0; j < r.NewFrom.Count && j < r.NewMeshes.Count; j++) if (adds[fromAdd[r.NewFrom[j]]] is { Part: < 0 } first) first.Part = ownParts + j;      // (a piece of jewellery: its first)
                 // 0.2.78: an added part was taken out: the others' settings and switches go along to their new numbers
-                int Now(int n) => n < ownParts ? n : _partsNow!.TryGetValue(n, out var a) && adds.Contains(a) ? a.Part : -1;
+                int Now(int n) => n < ownParts ? n : _partsNow!.TryGetValue(n, out var a) && placed.Contains(a) ? a.Part : -1;
                 if (_partsNow != null) { Edit.Renumber(Now); Moves.Renumber(Now); }
-                _partsNow = adds.Where(a => a.Part >= 0).ToDictionary(a => a.Part);
+                // 0.3.2: a project's settings have its parts' numbers; sections changed before it could be put back: they follow
+                else if (_planned != null && !_planned.SequenceEqual(adds)) { var to = PutBack.Numbers(ownParts, _planned, adds.Where(a => a.Part >= 0).OrderBy(a => a.Part).ToList(), a => a.PartsWide); Edit.Renumber(to); Moves.Renumber(to); }
+                _planned = null; _partsNow = placed.Where(a => a.Part >= 0).ToDictionary(a => a.Part);
+                foreach (var a in adds.Where(a => a.Later != null && a.Part >= 0)) { PutBack.Onto(Edit, a.Later!, a.Part); a.Later = null; }
                 if (hair) for (int k = ownParts; k < parts; k++)
-                    if (!Edit.Meshes.ContainsKey(k) && !adds.Any(a => a.Own && a.Part == k)) Edit.Meshes[k] = new MeshEdit { Source = HairSource.Moved };
+                    if (!Edit.Meshes.ContainsKey(k) && !placed.Any(a => a.Own && a.Part == k)) Edit.Meshes[k] = new MeshEdit { Source = HairSource.Moved };
                 // 0.2.67: added hair that brought its own bones keeps its own weights on them; the rest goes onto this hair's
                 _mash = mash.Any ? mash : null; _mashNames = _mash?.Names();
                 foreach (var a in adds.Where(a => !a.Own && a.Part >= 0))
@@ -2162,33 +2159,44 @@ public sealed class Session : IDisposable
                     if (hair && Edit.Meshes.TryGetValue(a.Part, out var pe) && pe.Source is HairSource.Moved or HairSource.Own or HairSource.Same)
                         pe.Source = self ? HairSource.Same : all ? HairSource.Own : HairSource.Moved;
                 }
+                foreach (var a in adds) { a.SwaySays = swaySays.GetValueOrDefault(a, ""); a.MatchSays = matchSays.GetValueOrDefault(a, ""); }
+                CoversLike(eared, covers);
                 foreach (var k in Edit.Meshes.Keys.Where(k => k >= parts).ToList()) Edit.Meshes.Remove(k);
-                foreach (var (g, b) in pierceLook) MergeFiles.TryAdd(g, b);
                 PiercingsIn(adds, r?.Notes);
                 int added = r?.NewMeshes.Count ?? 0;
                 MergeNote = same ? $"The {(hair ? "hair" : "piece")} is as it was opened." :
                     $"{what[..1].ToUpperInvariant()}{what[1..]}: " + (leftOut > 0 ? $"{leftOut} section(s) left out" : "") + (leftOut > 0 && added - ownNow > 0 ? ", " : "") +
                     (added - ownNow > 0 ? $"{added - ownNow} added" : "") + (ownNow > 0 ? $"{(leftOut > 0 || added - ownNow > 0 ? ", " : "")}{ownNow} on its own" : "") + "." + (r?.Notes.Count > 0 ? " " + string.Join(" ", r.Notes) : "");
+                EarSays = eared?.Says ?? "";
                 if (r != null && added < froms.Count) MergeNote += $" {froms.Count - added} couldn't be added.";
                 if (_pickLast) { _pickLast = false; var lastPicked = adds.LastOrDefault(a => a.Picked && a.Part >= 0); if (lastPicked != null) PickNext = lastPicked.Part; }
-                WriteMergePreview();
                 Changed();
             });
         });
     }
 
+    /// <summary>Nothing changed after all: each added section is still the part it was.</summary>
+    void PartsAgain() { if (_partsNow != null) foreach (var (part, a) in _partsNow) a.Part = part; }
+
     /// <summary>Takes every added piece out again and puts left-out sections back (the piece as it was opened; its other edits stay).</summary>
     public void RemoveAddedPieces()
     {
-        if (_beforeMerge == null) return;
+        // 0.3.2: a project that isn't on the piece yet (stopped, or it failed) can be let go of too
+        if (_beforeMerge == null && !_hold.Open || MergeBusy) return;
         Moves.Clear();
-        int own = MdlFile.Read(_beforeMerge).LodMeshes(0).Count();
-        Original = _beforeMerge; Model = MdlFile.Read(Original); _beforeMerge = null;
-        _cache.Clear();
-        MergeFiles.Clear(); MergedLabels.Clear(); _mergePreview.Clear(); _merged.Clear(); _partsNow = new(); MashOff.Clear(); _mash = null; _mashNames = null;
+        int own = MdlFile.Read(_beforeMerge ?? Original).LodMeshes(0).Count();
+        TakeMergeOff(); MergedLabels.Clear(); _merged.Clear(); _away.Clear(); MashOff.Clear(); JewelsOff.Clear(); Ear = new(); if (_hold.Open) { _hold.Made(); ProjectNote = ""; }
         Edit.Renumber(n => n < own ? n : -1);
         MergeNote = "The added pieces are out again.";
         Changed();
+    }
+
+    /// <summary>The model as it was opened again, without what was made of it (the choices stay as they are).</summary>
+    void TakeMergeOff()
+    {
+        _made.Forget();      // 0.3.2: Stop went back to them after they were taken out
+        if (_beforeMerge != null) { Original = _beforeMerge; Model = MdlFile.Read(Original); _beforeMerge = null; FreshCache(); ClearSelection(); }
+        MergeFiles.Clear(); _mergePreview.Clear(); _partsNow = new(); _planned = null; EarSays = ""; _mash = null; _mashNames = null;
     }
 
     /// <summary>0.2.29: saves the open hair, as edited (mashup and all), as a new mod of its own - the base mod isn't touched.
@@ -2217,7 +2225,7 @@ public sealed class Session : IDisposable
         var settings = Edit.Clone();
         var bytes = Original;
         var body = _p.Body;
-        var donors = WithParts(_p.Donors.Models.Count > 0 ? _p.Donors.For(item.Race) : null, bytes);
+        var donors0 = _p.Donors.Models.Count > 0 ? _p.Donors.For(item.Race) : null; var beforeMerge = _beforeMerge; int ownCount = OwnPartCount;
         var seams = Seams; var otherSkin = OtherSkin; var refit = Refit;
         var rig = WorkRig;
         if (settings.HairActive && rig == null) { MashNote = "Your hair bones aren't read yet - Hair / Hats tab."; return; }
@@ -2228,9 +2236,9 @@ public sealed class Session : IDisposable
         name = name.Trim().Length > 0 ? name.Trim() : item.ModName + " mashup";
         var added = MashAdded.ToList(); int left = MashOff.Count;
         string desc = $"Made with Tailor from {item.ModName}" + (left > 0 ? $", {left} of its sections left out" : "") + (added.Count > 0 ? $", with {string.Join(", ", added)} added" : "") + ".";
-        MashNote = "Making the new mod...";
+        MashNote = "Making the new mod..."; int run = _openRun; var cache = _cache;
         var drape = Drape();       // 0.2.92: Held (large breasts) - built here, on the game's thread
-        Task.Run(() =>
+        _task = Task.Run(() =>      // 0.2.95: counts as busy, as Save does: the preview was worked out beside it, with the same cache
         {
             string folder = "", shown = ""; string err = ""; List<string> notes = new();
             try
@@ -2239,34 +2247,37 @@ public sealed class Session : IDisposable
                 var (vf, vname, ver) = HairMashup.NextVersion(modDirAll, name);
                 folder = vf; shown = vname;
                 // 0.2.78: on/off switches are named after the file they're in, so they're set for the new mod
-                string newTag = settings.Switches.Count > 0 ? PartSwitches.Tag(folder, item.RelPath) : "";
+                string newTag = settings.Switches.Count > 0 || Jewels.On(MdlFile.Read(bytes)).Count > 0 ? PartSwitches.Tag(folder, item.RelPath) : "";
                 settings.SwitchTag = newTag;
-                var r = GearEditor.Apply(bytes, settings, body, default, _cache, donors, seams, rig, otherSkin: otherSkin, refit: refit, drape: drape);
+                var donors = WithParts(donors0, bytes, settings, beforeMerge, ownCount);     // 0.2.95: off the game's frame, as the preview does
+                var r = GearEditor.Apply(bytes, settings, body, default, cache, donors, seams, rig, otherSkin: otherSkin, refit: refit, drape: drape);
                 if (!MdlFile.Read(r.Bytes).Write().AsSpan().SequenceEqual(r.Bytes)) throw new IOException("The edited model didn't read back the same - not saved.");
-                var files = HairMashup.PlanMod(baseRoot, item.RelPath, item.GamePaths, hairSet, r.Bytes, merge, vname, desc, out notes, ver);
-                string root = Path.Combine(modDirAll, folder);
-                foreach (var (rel, b) in files)
+                var switches = newTag.Length > 0 ? PartSwitches.Attrs(MdlFile.Read(r.Bytes), newTag, settings.Switches) : new();
+                var files = HairMashup.PlanMod(baseRoot, item.RelPath, item.GamePaths, hairSet, Jewels.Packed(r.Bytes), merge, vname, desc, out notes, ver);
+                string bonesSay = "";
+                BackupStore.NewFolder(Path.Combine(modDirAll, folder), root =>      // 0.2.95: whole or not at all (a failure on the way left half a mod in the mods folder)
                 {
-                    var full = Path.Combine(root, rel.Replace('/', Path.DirectorySeparatorChar));
-                    Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-                    File.WriteAllBytes(full, b);
-                }
-                if (newTag.Length > 0) foreach (var (f, b) in PartSwitches.Files(root, newTag, settings.Switches)) File.WriteAllBytes(Path.Combine(root, f), b);
-                // the hair bones, written into the new mod the way Save into mod writes them into the hair's own
-                if (bones != null || was != null || join != null)
-                {
+                    void Put(string rel, byte[] b)
+                    {
+                        var full = BackupStore.Within(root, rel);
+                        Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+                        File.WriteAllBytes(full, b);
+                    }
+                    foreach (var (rel, b) in files) Put(rel, b);
+                    if (newTag.Length > 0) foreach (var (f, b) in PartSwitches.Files(root, newTag, switches)) Put(f, b);
+                    // the hair bones, written into the new mod the way Save into mod writes them into the hair's own
+                    if (bones == null && was == null && join == null) return;
                     var bf = bones != null ? HeldHair.Pick(bones, r.Bytes) : null;
                     if (join != null) bf = join(mash!, bf);
                     var set = HairBoneSave.Files(root, item.RelPath, bf, out var boneNote, was, race, hairSet);
                     foreach (var (rel, b) in set)
                     {
                         if (string.Equals(rel.Replace('\\', '/'), item.RelPath.Replace('\\', '/'), StringComparison.OrdinalIgnoreCase)) continue;
-                        var full = Path.Combine(root, rel.Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar));
-                        Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-                        File.WriteAllBytes(full, b);
+                        Put(rel, b);
                     }
-                    notes.Add("Its hair bones came with it (" + boneNote + ").");
-                }
+                    bonesSay = "Its hair bones came with it (" + boneNote + ").";
+                });
+                if (bonesSay.Length > 0) notes.Add(bonesSay);
                 Plugin.Log.Information($"Tailor: mashup saved as a new mod, {folder} ({files.Count} files)");
             }
             catch (Exception e) { err = e.Message; Plugin.Log.Warning(e, "Tailor: couldn't save the mashup as a new mod"); }
@@ -2287,32 +2298,47 @@ public sealed class Session : IDisposable
                     }
                     else onNote = $" Turn it on (and {item.ModName} off) in Penumbra.";
                 }
-                if (Item == item) { try { var sp = Snapshot(); sp.SavedTo = DateTime.UtcNow; sp.SavedWhere = shown; WriteProject(sp, wait: false); _projWritten = _projVer; } catch { } }
+                bool here = Item == item && _openRun == run;
+                if (here) { try { var sp = Snapshot(); sp.SavedTo = DateTime.UtcNow; sp.SavedWhere = shown; WriteProject(sp, wait: false); _projWritten = _projVer; } catch { } }
                 MashNote = $"Made the new mod \"{shown}\". {item.ModName} isn't changed." + onNote + tuneNote + (notes.Count > 0 ? " " + string.Join(" ", notes) : "") +
                            " To add bones or brush it, open it from your outfit.";
-                _p.Penumbra.StopPreview();
+                if (here) _p.Penumbra.StopPreview();      // (else it's another piece's)
                 _p.Penumbra.RedrawPlayer();
             });
         });
     }
 
-    void WriteMergePreview()
+    string MergeDir => Path.Combine(_previewDir, "merge");     // its own folder: the piece's previews are cleaned up beside it
+
+    /// <summary>Writes what the added pieces need for the preview, under new names (game path -> file). Any thread.</summary>
+    Dictionary<string, string> WriteMergePreview(Dictionary<string, byte[]> files)
     {
-        _mergePreview.Clear();
+        var res = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (files.Count == 0) return res;
         try
         {
-            string dir = Path.Combine(_previewDir, "merge");     // its own folder: the piece's previews are cleaned up beside it
-            Directory.CreateDirectory(dir);
-            foreach (var old in Directory.EnumerateFiles(dir)) { try { File.Delete(old); } catch { } }
-            int n = 0; _mergeRun++;
-            foreach (var (g, b) in MergeFiles)
+            Directory.CreateDirectory(MergeDir);
+            int n = 0, run = Interlocked.Increment(ref _mergeRun);
+            foreach (var (g, b) in files)
             {
-                string f = Path.Combine(dir, $"m{_previewRun}_{_mergeRun}_{++n}{Path.GetExtension(g)}");
+                string f = Path.Combine(MergeDir, $"m{_previewRun}_{run}_{++n}{Path.GetExtension(g)}");
                 File.WriteAllBytes(f, b);
-                _mergePreview[g] = f;
+                res[g] = f;
             }
         }
         catch (Exception e) { Plugin.Log.Warning(e, "Tailor: couldn't write the added pieces' preview files"); }
+        return res;
+    }
+
+    void ClearMergePreview(Dictionary<string, string> keep)
+    {
+        try
+        {
+            if (!Directory.Exists(MergeDir)) return;
+            var stay = keep.Values.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var old in Directory.EnumerateFiles(MergeDir)) if (!stay.Contains(old)) { try { File.Delete(old); } catch { } }
+        }
+        catch (Exception e) { Plugin.Log.Warning(e, "Tailor: clearing the old preview files"); }
     }
 
     // ---------------------------------------------------------------- 0.2.4: your hair tucked under this hat
@@ -2508,7 +2534,8 @@ public sealed class Session : IDisposable
             try
             {
                 var bs = new BodySurface();
-                if (bs.Add(MdlFile.Read(File.ReadAllBytes(w.FullPath)), w.Label, (_, mat, _) => BodySurface.IsSkinMaterial(mat)) > 0)
+                var wm = MdlFile.Read(File.ReadAllBytes(w.FullPath));
+                if (bs.Add(wm, w.Label, BodySurface.SkinOf(wm)) > 0)
                 {
                     bs.Build();
                     if (!bs.Empty) surf = bs;
@@ -2557,6 +2584,7 @@ public sealed class Session : IDisposable
     public string ProjectNote = "";
     Project? _pendingProject;
     int _projVer, _projWritten;
+    bool _checkSaved;
     DateTime _projAt;
     string _openedSha = "";
     Task? _projTask;
@@ -2565,16 +2593,15 @@ public sealed class Session : IDisposable
     Project Snapshot()
     {
         var item = Item!;
-        return new Project
+        return PutBack.Whole(new Project
         {
             Changed = DateTime.UtcNow, FullPath = item.FullPath, ModDir = item.ModDir, ModName = item.ModName, RelPath = item.RelPath, Slot = item.SlotName,
             GamePaths = item.GamePaths.ToList(), OpenedSha = _openedSha, Edit = Edit.Clone(), Hair = IsHair ? Saveable(new EditSettings()) : null,
-            MashOff = MashOff.OrderBy(i => i).ToList(),
-            Adds = _merged.Select(a => new ProjectAdd { SrcFile = a.SrcFile, GamePath = a.GamePath, ModDir = a.ModDir, Name = a.Name, Mesh = a.Mesh, Section = a.Section,
-                                                        Tris = a.Tris, Hair = a.Hair, FrontOnly = a.FrontOnly, ShortOnly = a.ShortOnly, NoScalp = a.NoScalp, SideOnly = a.SideOnly, Picked = a.Picked,
-                                                        PickedFrom = a.PickedFrom, OwnLook = a.OwnLook, OnBaseBones = a.OnBaseBones, Piercing = a.Piercing }).ToList(),
+            MashOff = MashOff.OrderBy(i => i).ToList(), Ear = Ear.On ? Ear.Clone() : null, JewelsOff = JewelsOff.Count > 0 ? JewelsOff.OrderBy(x => x).ToList() : null,
             Cuts = MashCuts.Select(c => new ProjectCut { X = c.At.X, Y = c.At.Y, Z = c.At.Z, Radius = c.Radius, Piece = c.Piece }).ToList(),
-        };
+        }, OwnPartCount, _merged.Select(a => (new ProjectAdd { SrcFile = a.SrcFile, GamePath = a.GamePath, ModDir = a.ModDir, Name = a.Name, Mesh = a.Mesh, Section = a.Section,
+                                                        Tris = a.Tris, Hair = a.Hair, FrontOnly = a.FrontOnly, ShortOnly = a.ShortOnly, NoScalp = a.NoScalp, SideOnly = a.SideOnly, Picked = a.Picked,
+                                                        PickedFrom = a.PickedFrom, OwnLook = a.OwnLook, OnBaseBones = a.OnBaseBones, Piercing = a.Piercing, Jewel = a.Jewel, Bits = a.Jewel > 0 ? a.Bits.Select(b => new ProjectBits { Mesh = b.Mesh, Tris = b.Tris, Side = b.Side.Length > 0 ? b.Side : null, Place = b.Place is { } bp ? OwnJewels.ToList(bp) : null }).ToList() : null, Group = a.Group, Spot = a.Spot.Length > 0 ? a.Spot : null, Look = a.Look.Length > 0 ? a.Look : null, ModName = a.ModName.Length > 0 ? a.ModName : null, PieceName = a.PieceName.Length > 0 ? a.PieceName : null, Place = a.Place is { } at ? OwnJewels.ToList(at) : null, Tags = a.Tags.Length > 0 ? a.Tags : null, Match = a.Match ? new[] { a.MatchShade, a.MatchHigh } : null, Sway = a.Sway, SwayMuch = a.Sway && a.SwayMuch != 1f ? a.SwayMuch : null }, a.Later)).ToList(), _away);
     }
 
     /// <summary>0.2.51: keeps a copy of the work as it is now in the project's earlier copies (before Clear, Reset...).</summary>
@@ -2584,7 +2611,7 @@ public sealed class Session : IDisposable
         var pr = Snapshot();
         if (pr.Summary == "no changes") return;
         pr.Note = why;
-        try { Projects.Write(pr, true); } catch (Exception e) { Plugin.Log.Warning(e, "Tailor: couldn't keep a copy of the project"); }
+        try { if (ProjectHold.Saves(ProjectWaiting != null, _pendingProject != null, true) == ProjectHold.Goes.Copies) Projects.WriteCopy(pr); else Projects.Write(pr, true); } catch (Exception e) { Plugin.Log.Warning(e, "Tailor: couldn't keep a copy of the project"); }
     }
 
     void WriteProject(Project pr, bool wait)
@@ -2619,13 +2646,34 @@ public sealed class Session : IDisposable
         if (pickUp && pr != null) _pendingProject = pr;
     }
 
+    Project? _addsFor; Dictionary<string, MdlFile?>? _adds;
+    /// <summary>0.2.95: the models a project's added parts come from, read off the game's frame before it's put back; true once they are.</summary>
+    bool AddsRead(Project pr)
+    {
+        if (ReferenceEquals(_addsFor, pr)) return _adds != null;
+        _addsFor = pr; _adds = null;
+        var files = pr.Adds.Select(a => a.SrcFile).Where(f => f.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (files.Count == 0) { _adds = new(StringComparer.OrdinalIgnoreCase); return true; }
+        Task.Run(() =>
+        {
+            var read = new Dictionary<string, MdlFile?>(StringComparer.OrdinalIgnoreCase);
+            foreach (var f in files) { try { read[f] = File.Exists(f) ? MdlFile.Read(File.ReadAllBytes(f)) : null; } catch { read[f] = null; } }
+            _p.Framework.RunOnFrameworkThread(() => { if (ReferenceEquals(_addsFor, pr)) _adds = read; });
+        });
+        return false;
+    }
+
     void ApplyProject(Project pr)
     {
+        var read = _adds ?? new(StringComparer.OrdinalIgnoreCase); _addsFor = null; _adds = null;
         if (Item == null) return;
         var notes = new List<string>();
         if (pr.OpenedSha.Length > 0 && pr.OpenedSha != DiskSha)
             notes.Add($"{pr.ModName}'s file has changed since this work began - it's put back on the file as it is now.");
-        Edit = pr.Edit ?? new EditSettings { Slot = Item.SlotName };
+        // 0.3.2: what was made before it was picked up goes: from here on the piece is as it was opened until the project is on it
+        TakeMergeOff(); _merged.Clear(); _away.Clear();
+        MdlFile? self = null; MdlFile? Src(ProjectAdd a) => a.SrcFile.Length == 0 ? self ??= Original != null ? MdlFile.Read(Original) : null : read.GetValueOrDefault(a.SrcFile);
+        var (come, away, edit) = PutBack.Split(pr, OwnPartCount, a => Src(a) != null); Edit = edit; _away.AddRange(away);
         if (IsHair)
         {
             // 0.2.82: its bones too (a project from before kept only that it was Held)
@@ -2638,29 +2686,19 @@ public sealed class Session : IDisposable
             _boneWant = "";
         }
         MashOff.Clear(); foreach (int i in pr.MashOff) MashOff.Add(i);
+        JewelsOff.Clear(); foreach (var j in pr.JewelsOff ?? new()) if (SavedJewels.Any(s => s.Mark == j)) JewelsOff.Add(j);
         MashCuts.Clear(); foreach (var c in pr.Cuts) MashCuts.Add(new HairMashup.CutMark(new System.Numerics.Vector3(c.X, c.Y, c.Z), c.Radius, c.Piece));
-        _merged.Clear(); _partsNow = null;
-        var pristine = _beforeMerge ?? Original;
-        MdlFile? self = null;
-        var read = new Dictionary<string, MdlFile?>(StringComparer.OrdinalIgnoreCase);
-        int missing = 0;
-        foreach (var a in pr.Adds)
-        {
-            MdlFile? src;
-            if (a.SrcFile.Length == 0) src = self ??= pristine != null ? MdlFile.Read(pristine) : null;
-            else if (!read.TryGetValue(a.SrcFile, out src))
-            {
-                try { src = File.Exists(a.SrcFile) ? MdlFile.Read(File.ReadAllBytes(a.SrcFile)) : null; } catch { src = null; }
-                read[a.SrcFile] = src;
-            }
-            if (src == null) { missing++; continue; }
-            _merged.Add(new MashAdd { Src = src, SrcFile = a.SrcFile, GamePath = a.GamePath, ModDir = a.ModDir, Name = a.Name, Mesh = a.Mesh, Section = a.Section, Tris = a.Tris,
+        _partsNow = null; Ear = pr.Ear?.Clone() ?? new(); EarSays = "";
+        foreach (var (a, later) in come)
+            PutAdd(new MashAdd { Src = Src(a)!, Later = later, SrcFile = a.SrcFile, GamePath = a.GamePath, ModDir = a.ModDir, Name = a.Name, Mesh = a.Mesh, Section = a.Section, Tris = a.Tris,
                                       Hair = a.Hair, FrontOnly = a.FrontOnly, ShortOnly = a.ShortOnly, NoScalp = a.NoScalp, SideOnly = a.SideOnly, Picked = a.Picked,
-                                      PickedFrom = a.PickedFrom ?? "", OwnLook = a.OwnLook, OnBaseBones = a.OnBaseBones, Piercing = a.Piercing ?? "" });
-        }
-        if (missing > 0) notes.Add($"{missing} added section(s) couldn't come back: what they came from isn't in your mods any more.");
-        ProjectNote = $"Picked up where you left off ({pr.Changed.ToLocalTime():d MMM HH:mm}): {pr.Summary}." + (notes.Count > 0 ? " " + string.Join(" ", notes) : "");
-        if (MashOff.Count > 0 || MashCuts.Count > 0 || _merged.Count > 0) Rebuild("picked up");
+                                      PickedFrom = a.PickedFrom ?? "", OwnLook = a.OwnLook, OnBaseBones = a.OnBaseBones, Piercing = a.Piercing ?? "", Jewel = a.Jewel, Bits = a.Bits?.Select(b => new Piercings.Bits(b.Mesh, b.Tris) { Side = b.Side ?? "", Place = OwnJewels.FromList(b.Place) }).ToArray() ?? Array.Empty<Piercings.Bits>(), Group = a.Group, Spot = a.Spot ?? "", Look = a.Look ?? "", ModName = a.ModName ?? "", PieceName = a.PieceName ?? "", Place = OwnJewels.FromList(a.Place), Tags = a.Tags ?? Array.Empty<string>(), Sway = a.Sway, SwayMuch = a.SwayMuch ?? 1f, Match = a.Match is { Length: 2 }, MatchShade = a.Match is { Length: 2 } ? a.Match[0] : 1f, MatchHigh = a.Match is { Length: 2 } ? a.Match[1] : 1f });
+        // (the file was saved over since: its own pieces keep their numbers)
+        foreach (var a in _merged.Where(a => a.Jewel > 0 && SavedJewels.Any(j => !JewelsOff.Contains(j.Mark) && Jewels.NumberOf(j.Mark) == a.Jewel))) a.Jewel = NextJewel();
+        _planned = Parts();
+        if (away.Count > 0) notes.Add($"{away.Count} added section(s) couldn't come back: what they came from isn't in your mods any more. They stay in the project, and come back when it is.");
+        ProjectNote = _pickedNote = $"Picked up where you left off ({pr.Changed.ToLocalTime():d MMM HH:mm}): {pr.Summary}." + (notes.Count > 0 ? " " + string.Join(" ", notes) : "");
+        if (MashOff.Count > 0 || JewelsOff.Count > 0 || MashCuts.Count > 0 || _merged.Count > 0 || Ear.On) { _hold.Begin(); Rebuild("picked up"); }
         else Changed();
         if (IsHair && (BonesOn || Bones.Tuned)) UpdateBones();
     }
@@ -2670,7 +2708,10 @@ public sealed class Session : IDisposable
         _projVer++;
         _changedAt = DateTime.UtcNow;
         EditedAt = _changedAt;
-        AsSaved = _savedState != null && State() == _savedState;
+        if (Item != null) Projects.Edited(Item.ModDir, Item.RelPath, _changedAt);
+        // 0.2.95: not as saved from the first moment (so closing the piece asks), and compared in full once the change has settled:
+        // that writes every setting and stroke out, and it was done on every step of a drag
+        AsSaved = false; _checkSaved = true;
         var c = _p.Config;
         c.FadeStartCm = Edit.Yas.FadeStart * 100; c.FadeEndCm = Edit.Yas.FadeEnd * 100; c.Allow8 = Edit.Yas.Allow8;
         c.MasterJiggle = Edit.Yas.Master;
@@ -2682,8 +2723,19 @@ public sealed class Session : IDisposable
     {
         if (Item == null || Busy) return;
         // 0.2.41: projects - put back work picked up, and keep the work a moment after each change
-        if (_pendingProject != null && !RigBusy && !MergeBusy) { var pr = _pendingProject; _pendingProject = null; ApplyProject(pr); }
-        if (_projVer != _projWritten && ProjectWaiting == null && _pendingProject == null && !MergeBusy && (DateTime.UtcNow - _projAt).TotalSeconds > 2 &&
+        if (_pendingProject != null && !RigBusy && !MergeBusy && AddsRead(_pendingProject)) 
+        {
+            var pr = _pendingProject; var had = Edit;
+            try { ApplyProject(pr); _pendingProject = null; }
+            catch (Exception e)
+            {
+                // 0.3.2: half put back isn't the project: it waits again, untouched
+                Plugin.Log.Warning(e, "Tailor: couldn't put the project back"); _pendingProject = null; _merged.Clear(); _away.Clear(); MashOff.Clear(); JewelsOff.Clear(); MashCuts.Clear(); Ear = new(); _hold.Made(); _planned = null; _partsNow = new();
+                Edit = had; ProjectWaiting = pr; ProjectNote = $"Your work couldn't be put back ({e.Message.TrimEnd('.')}). It's still kept, as it was.";
+            }
+            if (Item == null) return;
+        }
+        if (_projVer != _projWritten && ProjectHold.Saves(ProjectWaiting != null, _pendingProject != null, false) == ProjectHold.Goes.Project && !MergeBusy && (DateTime.UtcNow - _projAt).TotalSeconds > 2 &&
             EditedAt is { } ea && (DateTime.UtcNow - ea).TotalSeconds > 1.5)
         { _projAt = DateTime.UtcNow; try { WriteProject(Snapshot(), wait: false); } catch (Exception e) { Plugin.Log.Warning(e, "Tailor: couldn't keep the project"); } }
         if (TuckOn && !TuckBusy && Tucked != null && TuckKeyNow() != _tuckKey) TuckHair();      // the hat moved: tuck again
@@ -2694,8 +2746,9 @@ public sealed class Session : IDisposable
 
     void Build(bool preview)
     {
+        if (_checkSaved) { _checkSaved = false; AsSaved = _savedState != null && State() == _savedState; }
         var item = Item!;
-        var settings = Edit.Clone();
+        var settings = Edit.Clone(); if (preview && SeamsHidden) foreach (var e in settings.Meshes.Values) { e.SeamClose = 0; e.SeamRest = 0; }      // 0.3.0: "Show without"
         var bytes = Original;
         var body = _p.Body;
         var donors0 = _p.Donors.Models.Count > 0 ? _p.Donors.For(item.Race) : null;
@@ -2708,7 +2761,7 @@ public sealed class Session : IDisposable
         var bones = IsHair ? ActiveBones : null;
         var mash = _mash; var join = mash != null ? MashJoin() : null;
         if (IsHair && (BonesOn || Bones.Tuned) && BoneBusy) { Status = "Working out the hair's bones and physics..."; _changedAt = DateTime.UtcNow; return; }
-        if (!ReferenceEquals(body, _cacheBody)) { _cache.Clear(); _cacheBody = body; }
+        if (!ReferenceEquals(body, _cacheBody)) { FreshCache(); _cacheBody = body; }
         // bones from before are in the mod: where new ones don't stand in for them, the preview shows the hair's own again
         bool asSaved = AsSaved;
         int hairSet = IsHair ? Est.HairSetOf(item.GamePaths) : -1;
@@ -2718,7 +2771,7 @@ public sealed class Session : IDisposable
         // 0.2.82: a piece from a mod you aren't wearing: the preview needs the rest of it too
         bool off = !Wearing(item); string modRoot = Path.Combine(_p.Penumbra.ModDirectory(), item.ModDir), rigRace = Rig?.Race ?? "";
         _cts = new CancellationTokenSource();
-        var ct = _cts.Token;
+        var ct = _cts.Token; var cache = _cache;
         Status = "Working...";
         var drape = Drape();       // 0.2.92: Held (large breasts) - built here, on the game's thread
         _task = Task.Run(() =>
@@ -2726,7 +2779,7 @@ public sealed class Session : IDisposable
             try
             {
                 var donors = WithParts(donors0, bytes, settings, beforeMerge, ownCount);     // 0.2.63: off the game's frame
-                var r = GearEditor.Apply(bytes, settings, body, ct, _cache, donors, seams, rig, otherSkin: otherSkin, refit: refit, drape: drape);
+                var r = GearEditor.Apply(bytes, settings, body, ct, cache, donors, seams, rig, otherSkin: otherSkin, refit: refit, drape: drape);
                 if (ct.IsCancellationRequested) return;
                 if (bones != null) bones = HeldHair.Pick(bones, r.Bytes);
                 if (join != null) bones = join(mash!, bones);
@@ -2740,7 +2793,7 @@ public sealed class Session : IDisposable
                     file = stem + ".mdl";
                     try
                     {
-                        File.WriteAllBytes(file, r.Bytes);
+                        File.WriteAllBytes(file, Jewels.Packed(r.Bytes));
                         if (ownSkel > 0 && (bones == null || bones.PhybOnly))
                         {
                             if (ReadGameFile(ownSkFile, ownSk) is { } sk0) { var f0 = stem + ".sklb"; File.WriteAllBytes(f0, sk0); extra[ownSk] = f0; }
@@ -2757,7 +2810,7 @@ public sealed class Session : IDisposable
                 }
                 _p.Framework.RunOnFrameworkThread(() =>
                 {
-                    if (Item != item) return;
+                    if (Item != item || ct.IsCancellationRequested) return;
                     Last = r; LastBones = bones; Error = "";
                     Status = settings.Any ? Summary(r, _merged.Count(a => a.Section < 0)) : NeedsRepair ? RepairHint : bones != null ? $"The hair as it is, {bones.BoneNoteShort}." : "No changes.";
                     if (preview && file != null)
@@ -2781,7 +2834,8 @@ public sealed class Session : IDisposable
             catch (OperationCanceledException) { }
             catch (Exception e)
             {
-                _p.Framework.RunOnFrameworkThread(() => { Error = e.Message; Status = ""; });
+                Plugin.Log.Warning(e, $"Tailor: couldn't work out {item.RelPath}");
+                _p.Framework.RunOnFrameworkThread(() => { if (Item != item || ct.IsCancellationRequested) return; Error = e.Message; Status = ""; });
             }
         }, ct);
     }
@@ -2897,83 +2951,73 @@ public sealed class Session : IDisposable
         if (refit == null) { Status = "Still loading the body shapes - press Save again in a moment."; return; }
         bool into = RefitIntoThis; string bodyType = _crossBody, shape = _crossShape;
         var item = Item; var settings = Edit.Clone(); var bytes = Original; var body = _p.Body; var expect = DiskSha;
-        var donors = WithParts(_p.Donors.Models.Count > 0 ? _p.Donors.For(item.Race) : null, bytes);
+        var donors0 = _p.Donors.Models.Count > 0 ? _p.Donors.For(item.Race) : null; var beforeMerge = _beforeMerge; int ownCount = OwnPartCount;
         var seams = Seams; var otherSkin = OtherSkin;
         string modDirAll = _p.Penumbra.ModDirectory(), baseRoot = Path.Combine(modDirAll, item.ModDir);
         var merge = MergeFiles.Count > 0 ? new Dictionary<string, byte[]>(MergeFiles, StringComparer.OrdinalIgnoreCase) : null;
         bool hadSwitches = PartSwitches.InMod(baseRoot);
-        string oldTag = PartSwitches.Tag(item.ModDir, item.RelPath);
+        string oldTag = _tag;
         var col = _p.Penumbra.PlayerCollection();
         var now = col is { } c0 ? _p.Penumbra.ModSettings(c0.id, item.ModDir) : null;
         name = name.Trim().Length > 0 ? name.Trim() : RefitModName;
-        Status = into ? "Saving..." : "Making the new mod..."; Error = "";
+        Status = into ? "Saving..." : "Making the new mod..."; Error = ""; var tell = new ModTeller(_p);
+        int run = _openRun, ver = _projVer; var began = DateTime.UtcNow; var cache = _cache; bool whole = _hold.DoneBySaving(ProjectWaiting != null, _pendingProject != null, _away.Count); var rest = whole || _away.Count == 0 || _hold.Open ? null : Snapshot();
         var drape = Drape();       // 0.2.92: Held (large breasts) - built here, on the game's thread
-        Task.Run(() =>
+        _task = Task.Run(() =>      // 0.2.95: counts as busy, as Save does (pressed twice, it made two mods)
         {
             string folder = item.ModDir, shown = item.ModName, err = ""; RefitMod.Plan? plan = null;
             try
             {
+                var donors = WithParts(donors0, bytes, settings, beforeMerge, ownCount);     // 0.2.95: off the game's frame, as the preview does
                 if (!into) { var v = HairMashup.NextVersion(modDirAll, name); folder = v.folder; shown = v.name; }
                 byte[] Made(EditSettings e, byte[] from, bool full)
                 {
-                    var r = full ? GearEditor.Apply(from, e, body, default, _cache, donors, seams, null, otherSkin: otherSkin, refit: refit, drape: drape) : GearEditor.Apply(from, e, null);
+                    var r = full ? GearEditor.Apply(from, e, body, default, cache, donors, seams, null, otherSkin: otherSkin, refit: refit, drape: drape) : GearEditor.Apply(from, e, null);
                     if (!MdlFile.Read(r.Bytes).Write().AsSpan().SequenceEqual(r.Bytes)) throw new IOException("The edited model didn't read back the same - not saved.");
                     return r.Bytes;
                 }
                 var model = Made(settings, bytes, true);
                 // its on/off switches are named after the file they're in: the old names come off, the new ones go on below
                 if (hadSwitches) model = Made(new EditSettings { Slot = settings.Slot, SwitchTag = oldTag }, model, false);
-                plan = RefitMod.Make(baseRoot, item.RelPath, item.GamePaths, model, into ? null : shown,
+                plan = RefitMod.Make(baseRoot, item.RelPath, item.GamePaths, Jewels.Packed(model), into ? null : shown,
                                     $"{item.ModName} refitted to {shape} with Tailor.", now?.choices, bodyType, merge);
-                string newTag = PartSwitches.Tag(folder, plan.ModelRel);
-                if (settings.Switches.Count > 0)
-                    plan.Write[plan.ModelRel] = Made(new EditSettings { Slot = settings.Slot, SwitchTag = newTag, Switches = new(settings.Switches) }, model, false);
-                void Switch(string root, Action<string, byte[]> put)
+                string newTag = into && plan.ModelRel.Equals(item.RelPath, StringComparison.OrdinalIgnoreCase) ? oldTag : PartSwitches.Tag(folder, plan.ModelRel);
+                var switches = new List<(string attr, string name)>();
+                if (settings.Switches.Count > 0 || Jewels.On(MdlFile.Read(model)).Count > 0)
                 {
-                    if (!hadSwitches && settings.Switches.Count == 0) return;
-                    if (hadSwitches) foreach (var (f, b) in PartSwitches.Files(root, oldTag, new Dictionary<int, string>())) put(f, b);
-                    if (settings.Switches.Count > 0) foreach (var (f, b) in PartSwitches.Files(root, newTag, settings.Switches)) put(f, b);
+                    model = Made(new EditSettings { Slot = settings.Slot, SwitchTag = newTag, Switches = new(settings.Switches) }, model, false);
+                    switches = PartSwitches.Attrs(MdlFile.Read(model), newTag, settings.Switches); plan.Write[plan.ModelRel] = Jewels.Packed(model);
                 }
+                RefitMod.SetSwitches(plan, baseRoot, hadSwitches ? oldTag : null, newTag, switches);
                 if (into)
                 {
                     _p.Backups.KeepPerFile = _p.Config.KeepBackups;
                     _p.Backups.SaveSet(baseRoot, item.ModDir, item.ModName, plan.Write, new Dictionary<string, string> { [item.RelPath] = expect }, Describe(settings), plan.Gone);
-                    Switch(baseRoot, (f, b) => File.WriteAllBytes(Path.Combine(baseRoot, f), b));
                 }
-                else
-                {
-                    string root = Path.Combine(modDirAll, folder);
-                    RefitMod.WriteNew(plan, baseRoot, root);
-                    Switch(root, (f, b) => File.WriteAllBytes(Path.Combine(root, f), b));
-                }
+                else RefitMod.WriteNew(plan, baseRoot, Path.Combine(modDirAll, folder));
                 Plugin.Log.Information($"Tailor: refit to {shape} saved {(into ? "into" : "as a new mod,")} {folder}");
             }
-            catch (Exception e) { err = e.Message; Plugin.Log.Warning(e, "Tailor: couldn't save the refit"); }
+            catch (Exception e) { err = e is HalfWrittenException ? e.Message : "Not saved: " + e.Message; Plugin.Log.Warning(e, "Tailor: couldn't save the refit"); }
             _p.Framework.RunOnFrameworkThread(() =>
             {
-                if (err.Length > 0) { Error = "Not saved: " + err; Status = ""; return; }
+                bool here = Item == item && _openRun == run;
+                if (err.Length > 0) { if (!here) { Error = $"{item.Label}: {err}"; return; } Error = err; Status = ""; return; }
                 string onNote = "";
-                if (into) _p.Penumbra.ReloadMod(folder);
+                if (into) tell.Reload(folder);
                 else if (!_p.Penumbra.AddMod(folder, out var addErr)) { Error = $"Made the folder {folder} in your mods, but Penumbra didn't take it ({addErr}). Use Penumbra's Reload mods."; Status = ""; return; }
                 else if (swapOn)
                 {
-                    if (col is { } c && _p.Penumbra.SetModEnabled(c.id, folder, true, out _) && _p.Penumbra.SetModPriority(c.id, folder, now?.priority ?? 0) && _p.Penumbra.SetModEnabled(c.id, item.ModDir, false, out _))
-                    {
-                        int older = 0;
-                        foreach (var v in HairMashup.Versions(modDirAll, shown))
-                            if (!string.Equals(v, folder, StringComparison.OrdinalIgnoreCase) && !string.Equals(v, item.ModDir, StringComparison.OrdinalIgnoreCase) && _p.Penumbra.SetModEnabled(c.id, v, false, out _)) older++;
-                        onNote = $" It's on in {c.name}, and {item.ModName}" + (older > 0 ? " and the older version(s) are off." : " is off.");
-                    }
-                    else onNote = $" Turn it on (and {item.ModName} off) in Penumbra.";
+                    onNote = " " + SwapOn(col, folder, shown, item, now?.priority ?? 0);
                 }
                 string said = (into ? $"Saved into {item.ModName}. The old files are in Backups." : $"Saved as the new mod \"{shown}\". {item.ModName} isn't changed.") + onNote
                               + (plan!.Notes.Count > 0 ? " " + string.Join(" ", plan.Notes) : "");
-                if (Projects.For(item.ModDir, item.RelPath) is { } done) Projects.Remove(done.Id);
+                if (whole || rest != null) Projects.Done(item.ModDir, item.RelPath, began, rest);
+                // 0.2.95: another piece was opened meanwhile: its preview and "saved" line are its own
+                if (!here) { _p.Penumbra.RedrawPlayer(); Status = said; return; }
                 _p.Penumbra.StopPreview();
                 _p.Penumbra.RedrawPlayer();
-                SavedAt = DateTime.UtcNow;
-                if (Item != item) { Status = said; return; }
-                _projWritten = _projVer; ProjectWaiting = null;
+                SavedAt = began;
+                _projWritten = ver;      // (what was changed while it saved is kept as a project of the base)
                 // carry on in the saved piece, so the next save goes there and not over the base
                 OpenNext = new WornModel { ModDir = folder, ModName = shown, RelPath = plan.ModelRel, FullPath = Path.GetFullPath(Path.Combine(modDirAll, folder, plan.ModelRel)), GamePaths = item.GamePaths.ToList() };
                 OpenNextNote = said;
@@ -2981,6 +3025,20 @@ public sealed class Session : IDisposable
             });
         });
     }
+
+    /// <summary>A mod just made goes on in place of the one it was made from (and of older versions of itself). Says what it did.</summary>
+    public string SwapOn((Guid id, string name)? col, string folder, string shown, WornModel item, int priority)
+    {
+        if (!(col is { } c && _p.Penumbra.SetModEnabled(c.id, folder, true, out _) && _p.Penumbra.SetModPriority(c.id, folder, priority) && _p.Penumbra.SetModEnabled(c.id, item.ModDir, false, out _)))
+            return $"Turn it on (and {item.ModName} off) in Penumbra.";
+        int older = 0;
+        foreach (var v in HairMashup.Versions(_p.Penumbra.ModDirectory(), shown))
+            if (!string.Equals(v, folder, StringComparison.OrdinalIgnoreCase) && !string.Equals(v, item.ModDir, StringComparison.OrdinalIgnoreCase) && _p.Penumbra.SetModEnabled(c.id, v, false, out _)) older++;
+        return $"It's on in {c.name}, and {item.ModName}" + (older > 0 ? " and the older version(s) are off." : " is off.");
+    }
+
+    /// <summary>What the switches of the open file are named after: a file keeps the tag an earlier save gave it.</summary>
+    string _tag = "";
 
     /// <summary>0.2.91: Save pressed and nothing written: said in red under the piece, not in the small status line.</summary>
     void NotSaved(string why) { Error = "Not saved: " + why; Status = ""; Plugin.Log.Information("Tailor: not saved: " + why); }
@@ -2997,9 +3055,9 @@ public sealed class Session : IDisposable
         // 0.2.74: on/off switches - their names go on the parts (and the "Show parts" group in the mod) only when saving
         string modRootS = Path.Combine(_p.Penumbra.ModDirectory(), item.ModDir);
         bool hadSwitches = PartSwitches.InMod(modRootS);
-        if (settings.Switches.Count > 0 || hadSwitches) settings.SwitchTag = PartSwitches.Tag(item.ModDir, item.RelPath);
+        if (settings.Switches.Count > 0 || hadSwitches) settings.SwitchTag = _tag;
         var body = _p.Body;
-        var donors = WithParts(_p.Donors.Models.Count > 0 ? _p.Donors.For(item.Race) : null, bytes);
+        var donors0 = _p.Donors.Models.Count > 0 ? _p.Donors.For(item.Race) : null; var beforeMerge = _beforeMerge; int ownCount = OwnPartCount;
         var expect = DiskSha;
         var seams = Seams;
         var otherSkin = OtherSkin;
@@ -3025,21 +3083,24 @@ public sealed class Session : IDisposable
         string state = keep?.ToJson() ?? "";
         string modRoot = Path.Combine(_p.Penumbra.ModDirectory(), item.ModDir);
         var merge = MergeFiles.Count > 0 ? new Dictionary<string, byte[]>(MergeFiles, StringComparer.OrdinalIgnoreCase) : null;
-        Status = "Saving..."; Error = "";
+        Status = "Saving..."; Error = ""; var tell = new ModTeller(_p);
+        int run = _openRun, ver = _projVer; var began = DateTime.UtcNow; var cache = _cache; bool whole = _hold.DoneBySaving(ProjectWaiting != null, _pendingProject != null, _away.Count); var rest = whole || _away.Count == 0 || _hold.Open ? null : Snapshot();      // 0.2.95: what's changed from here on isn't in this save
         _cts = new CancellationTokenSource();
         var drape = Drape();       // 0.2.92: Held (large breasts) - built here, on the game's thread
         _task = Task.Run(() =>
         {
             try
             {
-                var r = GearEditor.Apply(bytes, settings, body, default, _cache, donors, seams, rig, otherSkin: otherSkin, refit: refit, drape: drape);
+                var donors = WithParts(donors0, bytes, settings, beforeMerge, ownCount);     // 0.2.95: off the game's frame, as the preview does
+                var r = GearEditor.Apply(bytes, settings, body, default, cache, donors, seams, rig, otherSkin: otherSkin, refit: refit, drape: drape);
                 // the saved model must read back cleanly before it goes in the mod
-                var check = MdlFile.Read(r.Bytes);
-                if (!check.Write().AsSpan().SequenceEqual(r.Bytes)) throw new IOException("The edited model didn't read back the same - not saved.");
+                var switches = settings.SwitchTag.Length > 0 ? PartSwitches.Attrs(MdlFile.Read(r.Bytes), settings.SwitchTag, settings.Switches) : new(); var made = Jewels.Packed(r.Bytes);
+                var check = MdlFile.Read(made);
+                if (!check.Write().AsSpan().SequenceEqual(made)) throw new IOException("The edited model didn't read back the same - not saved.");
                 _p.Backups.KeepPerFile = _p.Config.KeepBackups;
                 var note = Describe(settings);
                 if (r.Repaired) note = note == "saved" ? "8-bone fix" : note + ", 8-bone fix";   // shown in the Backups list
-                string boneNote = "";
+                string boneNote = "", sha = BackupStore.Sha(made);
                 HairWas? wasNow = null;
                 if (bones != null || was != null || join != null)
                 {
@@ -3047,7 +3108,7 @@ public sealed class Session : IDisposable
                     if (bones != null) bones = HeldHair.Pick(bones, r.Bytes);
                     if (join != null) bones = join(mash!, bones);
                     var set = HairBoneSave.Files(modRoot, item.RelPath, bones, out boneNote, was, race, hairSet);
-                    set[item.RelPath] = r.Bytes;
+                    set[item.RelPath] = made;
                     var expectSet = new Dictionary<string, string> { [item.RelPath] = expect };
                     // 0.2.23: skeleton files an earlier save added and this one doesn't use come out (they were left in the mod)
                     var unused = was?.AddedSkeletons.Where(r => !set.ContainsKey(r)).ToList();
@@ -3072,48 +3133,61 @@ public sealed class Session : IDisposable
                     if (merge != null)
                     {
                         // 0.2.4: the model with the added pieces, and their materials and textures - one backup set
-                        var plan = AccessoryMerge.PlanSave(modRoot, item.RelPath, r.Bytes, merge, BackupStore.Sha, settings.SwitchTag, settings.Switches);
+                        var plan = AccessoryMerge.PlanSave(modRoot, item.RelPath, made, merge, BackupStore.Sha, settings.SwitchTag, switches);
                         plan.Expect[item.RelPath] = expect;
                         _p.Backups.SaveSet(modRoot, item.ModDir, item.ModName, plan.Files, plan.Expect, note + ", pieces added");
                     }
                     else if (settings.SwitchTag.Length > 0)
                     {
                         // 0.2.74: the model and the mod's option files with its "Show parts" switches - one backup set
-                        var sw = PartSwitches.Files(modRoot, settings.SwitchTag, settings.Switches);
-                        sw[item.RelPath] = r.Bytes;
+                        var sw = PartSwitches.Files(modRoot, settings.SwitchTag, switches);
+                        sw[item.RelPath] = made;
                         _p.Backups.SaveSet(modRoot, item.ModDir, item.ModName, sw, new Dictionary<string, string> { [item.RelPath] = expect },
                                            note + (settings.Switches.Count > 0 ? $", on/off switches for {settings.Switches.Count} part(s)" : ", on/off switches taken off"));
                     }
-                    else _p.Backups.SaveInto(modRoot, item.ModDir, item.ModName, item.RelPath, r.Bytes, expect, note, savedYas);
+                    else _p.Backups.SaveInto(modRoot, item.ModDir, item.ModName, item.RelPath, made, expect, note, savedYas);
                 }
                 _p.Framework.RunOnFrameworkThread(() =>
                 {
-                    DiskSha = BackupStore.Sha(r.Bytes);
+                    Plugin.Log.Information($"Tailor: saved into {item.ModName}: {item.RelPath}");
+                    if (whole || rest != null) Projects.Done(item.ModDir, item.RelPath, began, rest);
+                    // 0.2.95: another piece was opened while this one saved: the file, its checksum and the preview kept here are that
+                    // piece's (with this one's checksum on it, its own next save was refused as "changed on disk")
+                    if (Item != item || _openRun != run)
+                    {
+                        tell.Reload(item.ModDir);
+                        _p.Penumbra.RedrawPlayer();
+                        Status = $"Saved into {item.ModName}. The old file is in Backups." + tuneNote;
+                        return;
+                    }
+                    DiskSha = sha;
                     Last = r;
-                    if (keep != null && Item == item)
+                    if (keep != null)
                     {
                         if (wasNow != null) { if (Was == null && _wasSkel < 0) _wasSkel = Math.Max(0, OwnHairSkel); Was = wasNow; _savedState = state; AsSaved = State() == state; }
                         OldBones = null; BonesFrom = null;
                     }
                     _repairSaved = true;
                     _p.Penumbra.StopPreview();
-                    _p.Penumbra.ReloadMod(item.ModDir);
+                    tell.Reload(item.ModDir);
                     _p.Penumbra.RedrawPlayer();
                     Status = bones != null ? $"Saved into {item.ModName} {(bones.EstOnly ? "on the game's skeleton" : bones.PhybOnly ? "with its physics changed" : bones.GameSkel > 0 ? "on its own copy of the game's skeleton" : "with its new bones")} ({boneNote}). Redraw or change zones if they don't show. The old files are in Backups."
                                            : was != null ? $"Saved into {item.ModName} without Tailor's bones: the hair is on what it had before. The old files are in Backups."
                                            : $"Saved into {item.ModName}. The old file is in Backups.";
                     Status += tuneNote;
-                    Plugin.Log.Information($"Tailor: saved into {item.ModName}: {item.RelPath}");
-                    SavedAt = DateTime.UtcNow;
+                    SavedAt = began;
                     Error = "";
                     // 0.2.41: the work is in the mod now (and what was there before is in Backups): its project is done
-                    if (Projects.For(item.ModDir, item.RelPath) is { } done) Projects.Remove(done.Id);
-                    if (Item == item) { _projWritten = _projVer; _openedSha = DiskSha; ProjectWaiting = null; }
+                    _projWritten = ver; _openedSha = DiskSha;
                 });
             }
             catch (Exception e)
             {
-                _p.Framework.RunOnFrameworkThread(() => { Error = "Not saved: " + e.Message; Status = ""; });
+                Plugin.Log.Warning(e, $"Tailor: couldn't save {item.RelPath}");
+                _p.Framework.RunOnFrameworkThread(() =>
+                {
+                    string said = e is HalfWrittenException ? e.Message : "Not saved: " + e.Message; if (Item != item || _openRun != run) Error = $"{item.Label}: {said}"; else { Error = said; Status = ""; }
+                });
             }
         });
     }
@@ -3151,7 +3225,7 @@ public sealed class Session : IDisposable
             Original = bytes;
             Model = m;
             DiskSha = BackupStore.Sha(bytes);
-            _cache.Clear();
+            FreshCache();
         }
         catch (Exception e) { Error = "Couldn't read the piece again: " + e.Message; }
     }
@@ -3163,8 +3237,14 @@ public sealed class Session : IDisposable
         Open(Item);
     }
 
+    /// <summary>0.3.1: every size of the open piece's mod, refitted in one go.</summary>
+    public readonly AllSizesTool EverySize;
+    /// <summary>0.4.1: old piercings for the ones the body has now, on this piece's mod or all of them.</summary>
+    public readonly OldPiercingsTool OldOnes;
+
     public void Dispose()
     {
+        EverySize.Dispose(); OldOnes.Dispose();
         Close();
         CleanPreviews(null);
     }

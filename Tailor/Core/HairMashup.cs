@@ -365,7 +365,7 @@ public static class HairMashup
                 }
         }
         // textures its materials point at outside the hair's folder, when this mod brings them
-        foreach (var mt in files.Where(f => f.Key.EndsWith(".mtrl", StringComparison.OrdinalIgnoreCase)).Select(f => Path.Combine(baseRoot, f.Value.Replace('\\', '/'))).Where(File.Exists)
+        foreach (var mt in files.Where(f => f.Key.EndsWith(".mtrl", StringComparison.OrdinalIgnoreCase)).Select(f => BackupStore.Inside(baseRoot, f.Value)).OfType<string>().Where(File.Exists)
                                 .Select(File.ReadAllBytes).Concat(extra.Where(f => f.Key.EndsWith(".mtrl", StringComparison.OrdinalIgnoreCase)).Select(f => f.Value)).ToList())
         {
             try
@@ -383,8 +383,8 @@ public static class HairMashup
         foreach (var (gp, rel) in files.OrderBy(f => f.Key, StringComparer.OrdinalIgnoreCase))
         {
             string rp = rel.Replace('\\', '/');
-            var full = Path.Combine(baseRoot, rp);
-            if (!File.Exists(full)) { notes.Add($"{rp} is listed by the mod but isn't in its folder - left out."); continue; }
+            var full = BackupStore.Inside(baseRoot, rp);
+            if (full == null || !File.Exists(full)) { notes.Add($"{rp} is listed by the mod but isn't in its folder - left out."); continue; }
             if (!res.ContainsKey(rp)) res[rp] = File.ReadAllBytes(full);
             map[gp] = rp.Replace('/', '\\');
         }

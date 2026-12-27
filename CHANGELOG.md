@@ -1,5 +1,116 @@
 # Changelog
 
+## 0.4.4
+
+- **Neolithe piercings, one tick for each place:** the list goes the way the body itself switches them: collarbones top, collarbones bottom, chest, above
+  the navel, and so on. All of the hips are one row, and all of the back is one. One tick, one look and one switch in Penumbra for both sides, and *Move it*
+  moves them together. Each side still sits in the skin by itself. Old for new works the same way. Your own piercings stay single.
+- **Outfits from 0.4.0 to 0.4.3** open as they were. If only some pieces of a place are on, or they have different looks, the row says so, and *Make it one*
+  puts them all on in one look. Nothing changes until you press it.
+- **Room for piercings:** the game takes 10 materials for one outfit. A material that no part of the outfit uses now makes room when a piercing needs it.
+  When there's still no room, Tailor says how many the outfit uses, how many its piercings use, and which looks would fit.
+
+## 0.4.3
+
+- **Size tab:** undoing a fix, or putting everything back, never takes later changes along by itself. If a later change would go back too, it's named and
+  you're asked first, as on the Backups tab.
+- **A mod that was cut off half way** is found again when its folder was renamed. If it can't be found, Tailor says so.
+- **Backup folder:** it can't be moved while mods are being changed or put back, and looking at the Backups tab never disturbs a change that's running.
+- **Links:** Tailor doesn't write through a link in a mod's folder that leads out of that mod.
+- **Finish it:** if that fails, Tailor says whether the mod is whole.
+
+## 0.4.2
+
+- **Every new piercing by itself:** when old piercings are changed for new, each new one has its own tick and look, every dermal too. The old ones of a
+  kind go together, as soon as one new one takes their place; with none ticked they stay as they are.
+- **Under cloth:** a new piece is only left out when it would be more hidden, or poke through more, than the old one it replaces. Many more outfits can be
+  changed now. A bigger look is checked again when you pick it.
+- **The outfit's own switches:** ones that worked by reshaping the old piercings work on the new ones too. Where that can't be done, the old piece stays and
+  Tailor says why. A look changed later keeps the outfit's switch as well.
+- **Safer backups:** putting something back never leaves an outfit half old and half new. Later changes that belong to it go back with it, and you're told
+  which first. A put-back can be undone with one press. If the game closes in the middle of a save, Tailor says so at the next start and puts it back or
+  finishes it, as you like.
+- **Look through my outfits** is made to run beside the game: it reads far less and rests in between.
+- **Show parts:** a list never gets more than the 32 ticks Penumbra can hold, a second one is made. A new piece starts ticked there too.
+- **Fixed:** a belly ring and the dermal it hangs over could both end up on when they were put on at different times. Taking off the last piercing said that
+  nothing had changed.
+
+## 0.4.1
+
+- **Old piercings for new:** if your Neolithe has looks for its piercings, Tailor finds the older Neolithe piercings an outfit came with and changes
+  them for the ones your Neolithe has now, one by one, each at its own place on that outfit's body, in every size and option. They start on the plain
+  studs, so the style stays; pick another look for any of them before you change it. Each new piece gets a switch of its own.
+- **All your outfits:** *Look through my outfits* on the Body tab lists which have old ones, what each would become, and what stays as it is and why.
+  Nothing is changed by looking. Tick the ones you want and change them in one go.
+- **Put it all back:** what's changed together is one line in Backups, with one button for all of it. Anything you changed since is asked about first.
+- **What stays:** pieces that lie under the cloth, would poke through it, or aren't known for certain are left alone and listed.
+- *Keep it* and *The other side too* work on your own piercings after the outfit was saved as well.
+
+## 0.4.0
+
+- **Piercings, one by one:** every single piece has its own tick now, left and right, each dermal and the belly button's dangle too, and its own
+  switch in Penumbra. They're listed by place, on the Edits tab.
+- **Looks:** if your Neolithe has several looks for its piercings, each piece can wear any of them. Tailor reads which there are, and what goes with
+  what, from the body you have installed. Change a look later and the piece keeps its switch, and where you moved it.
+- **Your own piercings:** any piercing or small jewel out of any of your mods goes on a top or legs, women's or men's: a belly ring made for the ring
+  slot, an earring, one piece of an outfit. Put it where it sits, where one of the body's goes, or click the spot on the skin. The other side can have
+  the mirror of it. Keep the good ones in My piercings and put them on other outfits with one press.
+- **Pieces stay whole:** a piercing's metal and stone move, turn and refit as one, and follow the skin where they go in.
+- **When an outfit is full:** the game takes 10 materials and 32 on/off names in one model. Tailor counts first, says what's full and what would make
+  room, and leaves the outfit as it was.
+- **Fixed:** the stones and rings of some bodies counted as skin, so fitting and refitting were measured against them.
+
+## 0.3.3
+
+- **Refits repeat exactly:** the same piece refitted between the same bodies now gives the very same file each time. It differed a little from
+  one time to the next, usually by far less than you could see. The new mod's own ID and date still change.
+
+## 0.3.2
+
+- **Nothing you made gets lost:** pressing Stop while a hair is being put back together from Projects no longer empties it. The same when
+  something goes wrong on the way, or when the file of an added section is missing: what you chose stays in the project, and Try again makes it.
+  Sections you took out don't come back when you stop the next change.
+- **Broken files:** a model with a point very far away no longer makes Tailor work without end.
+- **Every size at once:** Stop is heard until the very end, and a mod that was just finished is always said. Files a mod keeps behind links come
+  along, or are named before you start. Untidy paths in a mod no longer stop it. Big mods take far less memory to look at.
+- **Pick pieces:** finding the pieces is quick on every part, and never splits a piece in two.
+- **Going back to 0.2.94:** if you open and save a project there, it loses what 0.2.94 doesn't know: moved picked pieces, ear covers, added hair
+  made to sway or matched, seams, and sections kept while their file is missing. Everything else in it stays.
+
+## 0.3.1
+
+- **Pick pieces:** click a buckle, a button or a strand inside a part, pick more with Shift, a box or a brush, and move, turn or size them
+  together, with numbers if you like. The matching piece on the other side can do the same. In the body view under Edits, and on your
+  character. Every step can be undone.
+- **Every size at once:** on the Refit tab, pick a body and Tailor refits all the sizes in the mod to it, one after another, into one new
+  mod with the same options. You see what it will do before it starts, and what worked after. The mod you started from isn't changed.
+
+## 0.3.0
+
+Four new things for hair mashups, all on the Mashup tab and all off until you pick them. Everything can be undone.
+
+- **Cover the ear holes:** hair made for a head with ears leaves a gap at the side. Tailor closes it with a copy of the hair around it.
+- **Made to sway:** hair you add that hangs stiff can go on the game's own hair bones, beside the bones the rest of the hair uses.
+- **Match this hair's shading and highlights:** for an added section that keeps its own colour. Also a warning, before you add, when a
+  hair would get too many materials, with what to merge.
+- **Seams:** close the gap at the temple, and rest an added section on top of the hair (or tuck it under) where the two cut through each
+  other. "Show it without" lets you compare.
+- **Stop:** a mashup that's being worked on can be stopped, and goes back to how it was.
+
+## 0.2.96
+
+- **Your work is kept:** what you change on a piece while it's being saved stays in Projects, also when you open other pieces before
+  the save is done.
+- **Safer mods:** a new mod shows up in your mods folder only once it's whole, even if the game closes halfway. Backups are safely on
+  the disk before a mod is changed. Tailor never writes outside the folder of the mod it's saving, whatever the mod's files say.
+
+## 0.2.95
+
+- **Safer saves:** a save is written whole or not at all, on/off switches are part of the same backup, and a new mod that fails
+  halfway is cleared away. A save that finishes after you opened another piece no longer marks that one as saved.
+- **Smoother:** shorter hitches the first time you use the gizmo or a brush, and when you add parts, look through a long mod list,
+  or drag a slider on a piece you saved before.
+
 ## 0.2.94
 
 - **Refit on accessories:** an accessory that's really clothing (a top or jacket on the bracelet or necklace slot) gets the

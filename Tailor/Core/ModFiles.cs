@@ -21,12 +21,7 @@ public static class ModFiles
         var res = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var opts = new ModOptions(modRoot);
         if (opts.Default(create: false) is { } def) Add(res, def.Node);
-        var groups = new List<JsonObject>();
-        foreach (var (file, root) in opts.Files)
-        {
-            if (opts.OneFile) { if (root["Groups"] is JsonArray ga) groups.AddRange(ga.OfType<JsonObject>()); }
-            else if (file.StartsWith("group_", StringComparison.OrdinalIgnoreCase) && root is JsonObject go) groups.Add(go);
-        }
+        var groups = opts.Groups();
         foreach (var g in groups.Select((g, i) => (g, i)).OrderBy(x => Int(x.g["Priority"])).ThenBy(x => x.i).Select(x => x.g))
         {
             string name = Str(g["Name"]);

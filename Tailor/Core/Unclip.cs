@@ -41,7 +41,7 @@ public sealed class Unclip
     {
         _tris = tris.ToArray();
         double same = 0;
-        foreach (var (a, b, c) in _tris) same += Math.Sign(Vector3.Dot(Vector3.Cross(P[b] - P[a], P[c] - P[a]), N[a] + N[b] + N[c]));
+        foreach (var (a, b, c) in _tris) if (Vector3.Dot(Vector3.Cross(P[b] - P[a], P[c] - P[a]), N[a] + N[b] + N[c]) is var way && !float.IsNaN(way)) same += Math.Sign(way);
         _flip = same >= 0 ? 1 : -1;
         var lo = new Vector3(float.MaxValue); var hi = new Vector3(float.MinValue);
         foreach (var p in P) { lo = Vector3.Min(lo, p); hi = Vector3.Max(hi, p); }
@@ -143,9 +143,9 @@ public sealed class Unclip
         var g = new Dictionary<(int, int, int), List<int>>();
         for (int t = 0; t < _tris.Length; t++)
         {
-            var (a, b, c) = _tris[t];
+            var (a, b, c) = _tris[t]; if (!Reach.Ok(P[a], P[b], P[c])) continue;      // 0.3.2: it never ended on a point far off
             var (x0, y0, z0) = C3(Vector3.Min(P[a], Vector3.Min(P[b], P[c]))); var (x1, y1, z1) = C3(Vector3.Max(P[a], Vector3.Max(P[b], P[c])));
-            if ((long)(x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1) > 20000) continue;         // a broken, body-sized triangle
+            if (Reach.Cubes((x0, y0, z0), (x1, y1, z1)) > 20000) continue;         // a broken, body-sized triangle
             for (int x = x0; x <= x1; x++) for (int y = y0; y <= y1; y++) for (int z = z0; z <= z1; z++)
             {
                 if (!g.TryGetValue((x, y, z), out var l)) g[(x, y, z)] = l = new List<int>();
@@ -169,7 +169,8 @@ public sealed class Unclip
             foreach (int i in only) { var (x, y, z) = B(_at[i]); if (seen0.Add((x, y, z))) for (int a = -1; a <= 1; a++) for (int b = -1; b <= 1; b++) for (int e = -1; e <= 1; e++) round.Add((x + a, y + b, z + e)); }
             var pick = Enumerable.Range(0, _tris.Length).AsParallel().AsOrdered().Where(t =>
             {
-                var (a, b, e) = _tris[t]; var lo = B(Vector3.Min(P[a], Vector3.Min(P[b], P[e]))); var hi = B(Vector3.Max(P[a], Vector3.Max(P[b], P[e])));
+                var (a, b, e) = _tris[t]; if (!Reach.Ok(P[a], P[b], P[e])) return false; var lo = B(Vector3.Min(P[a], Vector3.Min(P[b], P[e]))); var hi = B(Vector3.Max(P[a], Vector3.Max(P[b], P[e])));
+                if (Reach.Cubes(lo, hi) > round.Count) return round.Any(k => k.Item1 >= lo.Item1 && k.Item1 <= hi.Item1 && k.Item2 >= lo.Item2 && k.Item2 <= hi.Item2 && k.Item3 >= lo.Item3 && k.Item3 <= hi.Item3);
                 for (int x = lo.Item1; x <= hi.Item1; x++) for (int y = lo.Item2; y <= hi.Item2; y++) for (int z = lo.Item3; z <= hi.Item3; z++) if (round.Contains((x, y, z))) return true;
                 return false;
             }).ToArray();
@@ -229,7 +230,7 @@ public sealed class Unclip
     /// <paramref name="soft"/>, and the rise is evened out so it leaves no edge. Returns each point's move.</summary>
     /// <param name="gap">The room left over the skin.</param>
     /// <param name="spot">Null, or whether a spot counts and how much room it gets: (triangle, where on it) -> room; NaN: leave it (cloth made
-    /// to sit in the skin there).</param>
+    /// to sit in the skin there). Spots close together on one triangle share the answer of the first of them in the list.</param>
     /// <param name="may">Whether a point may move (null: all).</param>
     /// <param name="big">A spot that needs more than this is left: that cloth is inside on purpose (the far side of a collar).</param>
     public Vector3[] Solve(IReadOnlyList<Vector3> P0, float gap, float soft, Func<int, Vector3, float>? spot = null, Func<int, bool>? may = null, float most = 0.04f, int rounds = 14, float big = 1f)
@@ -251,7 +252,7 @@ public sealed class Unclip
         var nb = nbs.Select(x => x?.ToArray() ?? Array.Empty<int>()).ToArray();
         var free = new bool[m]; for (int i = 0; i < n; i++) free[w[i]] |= may == null || may(i);
         var rise = new Vector3[m];
-        List<int>? look = null; int again = 0;
+        List<int>? look = null; int again = 0; var rooms = new Rooms(spot);
         var sw = Took != null ? System.Diagnostics.Stopwatch.StartNew() : null; void T(string w) { if (sw != null) { Took![w] = Took.GetValueOrDefault(w) + sw.Elapsed.TotalMilliseconds; sw.Restart(); } }
         for (int round = 0; round < rounds; round++)
         {
@@ -261,11 +262,10 @@ public sealed class Unclip
             if (full) look = nums; T(full ? "find all" : "find some");
             float step = round < rounds - 5 ? Ease : 1f;          // small steps first: neighbours share the lift, so none shoots past
             var need = new float[m]; var way = new Vector3[m]; bool any = false;
-            var rooms = new float[found.Count];
-            Parallel.For(0, found.Count, i => rooms[i] = found[i].Under <= -gap ? float.NaN : spot?.Invoke(found[i].Tri, found[i].Bar) ?? gap);
+            rooms.Ask(found, gap);
             for (int si = 0; si < found.Count; si++)
             {
-                var s = found[si]; float room = rooms[si];
+                var s = found[si]; float room = rooms.Of(si, gap);
                 if (float.IsNaN(room)) continue;
                 float up = room + s.Under; if (up < 2e-5f || up > big) continue;
                 var (a, b, c) = _tris[s.Tri];
@@ -333,5 +333,33 @@ public sealed class Unclip
             for (int i = 0; i < n; i++) { total[i] = rise[w[i]]; P[i] = P0[i] + total[i]; }
         }
         return total;
+    }
+
+    /// <summary>0.3.3: how much room each spot gets. Spots close together (each edge of a triangle in 16) share an answer, for good: that of the first of
+    /// them in the list. It was that of whichever thread came first, so a refit came out a little different each time.</summary>
+    sealed class Rooms(Func<int, Vector3, float>? ask)
+    {
+        readonly Dictionary<long, int> _number = new(); float[] _room = new float[1024]; int[] _of = Array.Empty<int>();
+        const int Closer = -1, New = -2;
+        static long Key(in Spot s) => ((long)s.Tri << 10) | (long)((int)(s.Bar.X * 16) << 5) | (long)(int)(s.Bar.Y * 16);
+
+        public void Ask(List<Spot> found, float gap)
+        {
+            if (_of.Length < found.Count) _of = new int[found.Count];
+            // who has an answer already is looked up side by side; who's first among the rest is told in the list's order, then those are asked
+            Parallel.For(0, found.Count, i => _of[i] = found[i].Under <= -gap ? Closer : ask == null ? 0 : _number.TryGetValue(Key(found[i]), out int k) ? k : New);
+            if (ask == null) return;
+            int had = _number.Count; var first = new List<int>();
+            for (int i = 0; i < found.Count; i++)
+            {
+                if (_of[i] != New) continue; var key = Key(found[i]);
+                if (!_number.TryGetValue(key, out int k)) { _number[key] = k = had + first.Count; first.Add(i); }
+                _of[i] = k;
+            }
+            if (_room.Length < _number.Count) Array.Resize(ref _room, Math.Max(_number.Count, _room.Length * 2));
+            Parallel.For(0, first.Count, j => { var s = found[first[j]]; _room[had + j] = ask(s.Tri, s.Bar); });
+        }
+        /// <summary>The room of a spot of the list just asked about; NaN: leave it.</summary>
+        public float Of(int i, float gap) => _of[i] == Closer ? float.NaN : ask == null ? gap : _room[_of[i]];
     }
 }

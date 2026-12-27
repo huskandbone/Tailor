@@ -163,7 +163,7 @@ public sealed class PenumbraBridge
     }
 
     /// <summary>The mod a file on disk belongs to (its name), or "" when it isn't in Penumbra's mod folder.</summary>
-    public string ModNameOf(string fullPath)
+    public string ModNameOf(string fullPath, Dictionary<string, string>? names = null)
     {
         var dir = ModDirectory();
         if (dir.Length == 0) return "";
@@ -173,7 +173,7 @@ public sealed class PenumbraBridge
         int cut = rel.IndexOfAny(new[] { '\\', '/' });
         if (cut <= 0) return "";
         var modDir = rel.Substring(0, cut);
-        return ModList().GetValueOrDefault(modDir, modDir);
+        return (names ?? ModList()).GetValueOrDefault(modDir, modDir);
     }
 
     /// <summary>0.2.8: every file on your character right now, modded or not - models, textures, materials, skeletons,

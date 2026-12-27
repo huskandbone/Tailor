@@ -151,21 +151,15 @@ public static class RefitMod
         {
             foreach (var f in opts.Files.Keys.Where(f => f.StartsWith("group_", StringComparison.OrdinalIgnoreCase)).ToList())
                 if (opts.Files[f] is JsonObject g) { if (Spent(g)) { opts.Files.Remove(f); plan.Gone.Add(f); } else Set(g); }
-            var mp = Path.Combine(baseRoot, ModOptions.MetaFile);
-            var raw = File.Exists(mp) ? File.ReadAllText(mp) : "";      // ReadAllText drops a byte order mark
-            meta = (raw.Length > 0 ? JsonNode.Parse(raw) as JsonObject : null) ?? new JsonObject { ["FileVersion"] = 3 };
+            meta = MetaOf(baseRoot);
         }
         if (name != null)
         {
-            meta["Name"] = name;
-            if (opts.OneFile || meta["Identifier"] != null) meta["Identifier"] = Guid.NewGuid().ToString();
-            if (opts.OneFile || meta["LastWrite"] != null) meta["LastWrite"] = DateTime.UtcNow.ToString("o");
-            string d = Str(meta["Description"]);
-            meta["Description"] = d.Length > 0 ? note + "\r\n\r\n" + d : note;
+            NewName(meta, opts.OneFile, name, note);
         }
         foreach (var f in opts.Files.Keys) plan.Write[f] = opts.Bytes(f);
         if (!opts.OneFile && name != null)
-            plan.Write[ModOptions.MetaFile] = Encoding.UTF8.GetBytes(meta.ToJsonString(new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
+            plan.Write[ModOptions.MetaFile] = MetaBytes(meta);
         // the files the options still use
         string rootFull = Path.GetFullPath(baseRoot).TrimEnd('\\', '/') + Path.DirectorySeparatorChar;
         foreach (var c in opts.Containers())
@@ -180,27 +174,63 @@ public static class RefitMod
         return plan;
     }
 
-    /// <summary>Writes a plan as a new mod folder. If anything goes wrong the half-made folder is taken away again.</summary>
-    public static void WriteNew(Plan plan, string baseRoot, string newRoot)
+    static JsonObject MetaOf(string root)
     {
-        if (Directory.Exists(newRoot)) throw new IOException("There's a mod folder by that name already.");
-        Directory.CreateDirectory(newRoot);
-        try
+        var mp = Path.Combine(root, ModOptions.MetaFile);
+        var raw = File.Exists(mp) ? File.ReadAllText(mp) : "";      // ReadAllText drops a byte order mark
+        return (raw.Length > 0 ? JsonNode.Parse(raw) as JsonObject : null) ?? new JsonObject { ["FileVersion"] = 3 };
+    }
+    static byte[] MetaBytes(JsonObject meta) => Encoding.UTF8.GetBytes(meta.ToJsonString(new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
+    /// <summary>A new mod's own name, and what it was made from in its description.</summary>
+    static void NewName(JsonObject meta, bool oneFile, string name, string note)
+    {
+        meta["Name"] = name;
+        if (oneFile || meta["Identifier"] != null) meta["Identifier"] = Guid.NewGuid().ToString();
+        if (oneFile || meta["LastWrite"] != null) meta["LastWrite"] = DateTime.UtcNow.ToString("o");
+        string d = Str(meta["Description"]);
+        meta["Description"] = d.Length > 0 ? note + "\r\n\r\n" + d : note;
+    }
+    /// <summary>0.3.1: writes the meta.json of a copy of a whole mod: its new name, all else as it was.</summary>
+    /// <param name="instead">Option files already changed (the one-file layout keeps its options in meta.json).</param>
+    public static void Rename(string baseRoot, string newRoot, IReadOnlyDictionary<string, byte[]?> instead, string name, string note)
+    {
+        var opts = new ModOptions(baseRoot, instead); var meta = opts.OneFile ? (JsonObject)opts.Files[ModOptions.MetaFile] : MetaOf(baseRoot);
+        NewName(meta, opts.OneFile, name, note);
+        File.WriteAllBytes(Path.Combine(newRoot, ModOptions.MetaFile), opts.OneFile ? opts.Bytes(ModOptions.MetaFile) : MetaBytes(meta));
+    }
+
+    /// <summary>Writes a plan as a new mod folder. If anything goes wrong the half-made folder is taken away again.</summary>
+    public static void WriteNew(Plan plan, string baseRoot, string newRoot) =>
+        BackupStore.NewFolder(newRoot, folder =>
         {
             foreach (var rel in plan.Copy)
             {
-                var to = Path.Combine(newRoot, rel.Replace('/', Path.DirectorySeparatorChar));
+                var to = BackupStore.Within(folder, rel);
                 Directory.CreateDirectory(Path.GetDirectoryName(to)!);
                 File.Copy(Path.Combine(baseRoot, rel), to);
             }
             foreach (var (rel, b) in plan.Write)
             {
-                var to = Path.Combine(newRoot, rel.Replace('/', Path.DirectorySeparatorChar));
+                var to = BackupStore.Within(folder, rel);
                 Directory.CreateDirectory(Path.GetDirectoryName(to)!);
                 File.WriteAllBytes(to, b);
             }
+        });
+
+    /// <summary>0.2.95: the piece's on/off switches, put into the plan's own option files: the old names off, the new ones on. They
+    /// were written into the mod after the plan was, so a failure between the two left a mod with half of its switches - and saving
+    /// into a mod made before, that second write wasn't in the backup.</summary>
+    public static void SetSwitches(Plan plan, string baseRoot, string? oldTag, string newTag, IReadOnlyList<(string attr, string name)> switches)
+    {
+        void Set(string tag, IReadOnlyList<(string attr, string name)> p)
+        {
+            var now = new Dictionary<string, byte[]?>(StringComparer.OrdinalIgnoreCase);
+            foreach (var g in plan.Gone) now[g] = null;
+            foreach (var (f, b) in plan.Write) if (f.EndsWith(".json", StringComparison.OrdinalIgnoreCase) && !f.Contains('/')) now[f] = b;
+            foreach (var (f, b) in PartSwitches.Files(baseRoot, tag, p, now)) plan.Write[f] = b;
         }
-        catch { try { Directory.Delete(newRoot, true); } catch { } throw; }
+        if (oldTag != null && (oldTag != newTag || switches.Count == 0)) Set(oldTag, Array.Empty<(string, string)>());
+        if (switches.Count > 0) Set(newTag, switches);
     }
 
     static readonly Regex Dressed = new(@"\b(sfw|underwear|undies|bra)\b", RegexOptions.IgnoreCase);

@@ -55,14 +55,14 @@ public sealed class ChestDrape
             var w = pts.W[i]; float t = w.Values.Sum();
             P[i] = Shaped(pts.P[i], w, _shape);
             arm[i] = t > 0 && w.Where(k => IsArm(k.Key)).Sum(k => k.Value) / t > 0.5f;
-            lo = MathF.Min(lo, P[i].Y);
+            if (Reach.Ok(P[i])) lo = MathF.Min(lo, P[i].Y);
         }
         _x0 = -0.3f; _nx = (int)(0.6f / Cell) + 1;
-        _y0 = lo == float.MaxValue ? _top - 1f : lo; _ny = Math.Max(1, (int)((_top - _y0) / Cell) + 1);
+        _y0 = lo == float.MaxValue ? _top - 1f : MathF.Max(lo, _top - 5f); _ny = Math.Max(1, (int)((_top - _y0) / Cell) + 1);
         var z = new float[_nx * _ny]; Array.Fill(z, float.NaN);
         foreach (var (a, b, c) in _body.Tris)
         {
-            if (a >= n || b >= n || c >= n || arm[a] || arm[b] || arm[c]) continue;
+            if (a >= n || b >= n || c >= n || arm[a] || arm[b] || arm[c] || !Reach.Ok(P[a], P[b], P[c])) continue;
             Vector3 pa = P[a], pb = P[b], pc = P[c];
             if (pa.Y > _top && pb.Y > _top && pc.Y > _top) continue;
             float len = MathF.Max((pa - pb).Length(), MathF.Max((pb - pc).Length(), (pc - pa).Length()));

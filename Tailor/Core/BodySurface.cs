@@ -11,6 +11,10 @@ public sealed class BodySurface
 {
     public readonly List<Vector3> P = new();
     public readonly List<Dictionary<string, float>> W = new();
+    /// <summary>0.4.2: the shape alone, no bones (W stays empty): for looking where things are.</summary>
+    public bool ShapeOnly;
+    /// <summary>Emptied, to be filled again: what it took stays for the next one.</summary>
+    public void Clear() { P.Clear(); W.Clear(); N.Clear(); Tris.Clear(); Sources.Clear(); TriSrc.Clear(); SourceSlot.Clear(); _boneNames = null; _grid.Clear(); _inCell.Clear(); _wide.Clear(); }
     public readonly List<Vector3> N = new();               // outward normals per point (from the model; worked out if missing)
     public readonly List<(int a, int b, int c)> Tris = new();
     public readonly List<string> Sources = new();
@@ -35,44 +39,76 @@ public sealed class BodySurface
     float _cell = 0.02f;
     Vector3 _min, _max;
     int _nx, _ny, _nz;
-    Dictionary<long, List<int>> _grid = new();
+    readonly Dictionary<long, int> _grid = new(); readonly List<(int tri, int next)> _inCell = new();      // a cell: where its row of triangles begins
+    readonly List<int> _wide = new();
 
-    /// <summary>Whether a body mesh counts as skin by default: everything but
-    /// small extras (nails, pubes, jewellery...). A big mesh always counts -
-    /// some bodies give the skin an odd material name (Rue+ calls it piercings).</summary>
-    public static bool IsSkinByDefault(string mat, int vertexCount)
-    {
-        if (vertexCount >= 5000) return true;
-        var m = mat.ToLowerInvariant();
-        foreach (var bad in new[] { "nail", "pube", "bpf", "piercing", "wprc", "undies", "hair", "penis", "dermal", "tongue", "eye" })
-            if (m.Contains(bad)) return false;
-        return true;
-    }
-
-    static readonly System.Text.RegularExpressions.Regex SkinMat = new(@"/mt_c\d{4}b\d{4}", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-    /// <summary>A gear piece's skin (0.1.15): the game draws a material named /mt_cXXXXbYYYY... with your skin - minus the
-    /// body's extras that use the same naming (Neolithe's piercings, nails, pubes...).</summary>
-    public static bool IsSkinMaterial(string mat)
-    {
-        if (!SkinMat.IsMatch(mat)) return false;
-        var m = mat.ToLowerInvariant();
-        foreach (var bad in new[] { "nail", "pube", "bpf", "piercing", "wprc", "undies", "hair", "penis", "dermal", "tongue", "eye" })
-            if (m.Contains(bad)) return false;
-        return true;
-    }
+    // ---- 0.4.0: what is skin, in one place. A body names its skin and its extras alike (/mt_cXXXXbYYYY_...), and new extras come with new names
+    // (Neolithe's polished metal and ring stones passed for skin: three quarters of its chest's "skin" was jewellery). So a name that says skin
+    // is skin, a name that says something else isn't, and for any other the shape tells: skin comes in sheets, jewellery, claws and nails only
+    // in little pieces of their own. (Measured over 14,000 models: no jewellery has a piece over 4.6 cm, and the few skin patches under 6 cm
+    // all carry a plain skin name.)
+    static readonly System.Text.RegularExpressions.Regex SkinMat = new(@"/mt_c\d{4}b\d{4}", System.Text.RegularExpressions.RegexOptions.IgnoreCase),
+        PlainSkin = new(@"/mt_c\d{4}b\d{4}(_[a-z]|_bibo|_eve|_gen[23]|_tbse|_tf3?|_yab|_rue)?\.mtrl$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    static readonly string[] OnSkin = { "nail", "pube", "bpf", "penis" },
+        Jewels = { "pierc", "wprc", "dermal", "polished", "_ring_", "jewel", "crystal", "diamond", "gems", "metal" }, Other = { "undies", "hair", "tongue", "eye" };
+    /// <summary>A sheet is at least this big, corner to corner (metres).</summary>
+    public const float SheetSize = 0.06f;
+    static bool Has(string mat, string[] words) { foreach (var w in words) if (mat.Contains(w, StringComparison.OrdinalIgnoreCase)) return true; return false; }
+    static string MatOf(MdlFile m, int mesh) => m.Meshes[mesh].MaterialIndex < m.MaterialNames.Count ? m.MaterialNames[m.Meshes[mesh].MaterialIndex] : "";
 
     /// <summary>Named like the body's own materials: its skin, and the bits on it (nails, piercings).</summary>
     public static bool IsBodyMaterial(string mat) => SkinMat.IsMatch(mat);
 
-    /// <summary>0.2.14: skin the shape brushes and the whole piece's Puff out never move: your skin, and the body's own bits on it
-    /// (nails and such). Jewellery and underwear that borrow the body's naming still move; a big mesh always counts as skin.</summary>
-    public static bool StaysPut(string mat, int vertexCount)
+    /// <summary>Skin going by the material's name alone (with no mesh at hand; IsSkin looks at the shape too).</summary>
+    public static bool IsSkinMaterial(string mat) => SkinMat.IsMatch(mat) && (PlainSkin.IsMatch(mat) || !Has(mat, OnSkin) && !Has(mat, Jewels) && !Has(mat, Other));
+
+    /// <summary>Called just as skin is: nothing else needs looking at.</summary>
+    public static bool IsPlainSkin(string mat) => SkinMat.IsMatch(mat) && PlainSkin.IsMatch(mat);
+
+    /// <summary>A part that is the wearer's skin: the game draws a material named /mt_cXXXXbYYYY... with it.</summary>
+    public static bool IsSkin(MdlFile m, int mesh)
     {
+        string mat = MatOf(m, mesh);
         if (!SkinMat.IsMatch(mat)) return false;
-        if (IsSkinMaterial(mat) || vertexCount >= 5000) return true;
-        var m = mat.ToLowerInvariant();
-        foreach (var bit in new[] { "nail", "pube", "bpf", "penis" }) if (m.Contains(bit)) return true;
-        return false;
+        if (PlainSkin.IsMatch(mat)) return true;
+        // a name that says otherwise can still be the skin when it's most of a body (Rue+ calls its skin piercings)
+        if (!IsSkinMaterial(mat) && m.Meshes[mesh].VertexCount < 5000) return false;
+        return HasSheet(m, mesh);
+    }
+    /// <summary>For Add: the skin of this model.</summary>
+    public static Func<int, string, int, bool> SkinOf(MdlFile m) { var lod = m.LodMeshes(0).ToList(); return (slot, _, n) => n > 0 && IsSkin(m, lod[slot]); }
+
+    /// <summary>The body's own jewellery: named like the body, all in little pieces, and no nail or the like.</summary>
+    public static bool IsJewellery(MdlFile m, int mesh)
+    {
+        string mat = MatOf(m, mesh);
+        return SkinMat.IsMatch(mat) && !PlainSkin.IsMatch(mat) && !Has(mat, OnSkin) && !Has(mat, Other) && !HasSheet(m, mesh);
+    }
+
+    /// <summary>Whether a body model's mesh counts as skin by default: as IsSkin; a mesh that isn't named like the body at all, unless it says it's an extra.</summary>
+    static bool IsSkinByDefault(MdlFile m, int mesh)
+    {
+        string mat = MatOf(m, mesh);
+        return SkinMat.IsMatch(mat) ? IsSkin(m, mesh) : m.Meshes[mesh].VertexCount >= 5000 || !Has(mat, OnSkin) && !Has(mat, Jewels) && !Has(mat, Other);
+    }
+
+    /// <summary>0.2.14: skin the shape brushes and the whole piece's Puff out never move: your skin, and the body's own bits on it
+    /// (nails and such). Jewellery and underwear that borrow the body's naming still move.</summary>
+    public static bool StaysPut(MdlFile m, int mesh)
+    {
+        string mat = MatOf(m, mesh);
+        return SkinMat.IsMatch(mat) && (IsSkin(m, mesh) || Has(mat, OnSkin) || !Has(mat, Jewels) && !Has(mat, Other));
+    }
+
+    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<MdlMesh, Tuple<uint, bool>> _sheets = new();
+    /// <summary>A mesh with at least one piece (triangles joined by their corners) that's bigger than a jewel.</summary>
+    static bool HasSheet(MdlFile m, int mesh)
+    {
+        var me = m.Meshes[mesh];
+        if (_sheets.TryGetValue(me, out var had) && had.Item1 == me.IndexCount) return had.Item2;
+        bool sheet = LooseBits.Bigger(m, mesh, SheetSize);
+        _sheets.AddOrUpdate(me, Tuple.Create(me.IndexCount, sheet));
+        return sheet;
     }
 
     /// <summary>Adds a body model's LOD 0 meshes (use(mesh number, material,
@@ -124,7 +160,7 @@ public sealed class BodySurface
             slot++;
             var me = m.Meshes[mi];
             string mat = me.MaterialIndex < m.MaterialNames.Count ? m.MaterialNames[me.MaterialIndex] : "";
-            if (!(use ?? ((_, mt, n) => IsSkinByDefault(mt, n)))(slot, mat, me.VertexCount)) continue;
+            if (!(use != null ? use(slot, mat, me.VertexCount) : IsSkinByDefault(m, mi))) continue;
             var pe = m.Element(mi, VUsage.Position);
             if (pe == null) continue;
             var table = me.BoneTableIndex < m.BoneTables.Count ? m.BoneTables[me.BoneTableIndex] : new List<ushort>();
@@ -145,7 +181,7 @@ public sealed class BodySurface
                     }
                     else normalsOk = false;
                 }
-                var d = new Dictionary<string, float>();
+                if (ShapeOnly) continue; var d = new Dictionary<string, float>();
                 foreach (var (sl, w) in m.ReadWeights(mi, v))
                 {
                     if (sl >= table.Count) continue;
@@ -176,13 +212,15 @@ public sealed class BodySurface
         if (Tris.Count == 0) return;
         if (N.Count != P.Count) MakeNormals();
         _min = new Vector3(float.MaxValue); _max = new Vector3(float.MinValue);
-        foreach (var p in P) { _min = Vector3.Min(_min, p); _max = Vector3.Max(_max, p); }
+        foreach (var p in P) if (Reach.Ok(p)) { _min = Vector3.Min(_min, p); _max = Vector3.Max(_max, p); }      // 0.3.2: one point far off made this grid endless
+        if (_min.X > _max.X) _min = _max = Vector3.Zero;
         _min -= new Vector3(0.001f); _max += new Vector3(0.001f);
         // cells about three triangles across: few triangles per cell to test
         double edge = 0; int ne = 0;
         for (int t = 0; t < Tris.Count; t += Math.Max(1, Tris.Count / 4000))
         {
             var (a, b, c) = Tris[t];
+            if (!Reach.Ok(P[a], P[b], P[c])) continue;
             edge += (P[a] - P[b]).Length() + (P[b] - P[c]).Length() + (P[c] - P[a]).Length(); ne += 3;
         }
         _cell = Math.Clamp((float)(edge / Math.Max(1, ne)) * 3f, 0.004f, 0.03f);
@@ -190,21 +228,23 @@ public sealed class BodySurface
         _nx = Math.Max(1, (int)(size.X / _cell) + 1);
         _ny = Math.Max(1, (int)(size.Y / _cell) + 1);
         _nz = Math.Max(1, (int)(size.Z / _cell) + 1);
-        _grid.Clear();
+        _grid.Clear(); _inCell.Clear(); _wide.Clear(); long room = 4_000_000;
         for (int t = 0; t < Tris.Count; t++)
         {
             var (a, b, c) = Tris[t];
+            if (!Reach.Ok(P[a], P[b], P[c])) continue;
             var lo = Vector3.Min(P[a], Vector3.Min(P[b], P[c]));
             var hi = Vector3.Max(P[a], Vector3.Max(P[b], P[c]));
             var (x0, y0, z0) = CellOf(lo);
             var (x1, y1, z1) = CellOf(hi);
+            long cubes = Reach.Cubes((x0, y0, z0), (x1, y1, z1)); if (cubes > 100_000 || cubes > room) { _wide.Add(t); continue; } room -= cubes;      // looked at each time instead
             for (int x = x0; x <= x1; x++)
                 for (int y = y0; y <= y1; y++)
                     for (int z = z0; z <= z1; z++)
                     {
                         long key = Key(x, y, z);
-                        if (!_grid.TryGetValue(key, out var l)) _grid[key] = l = new List<int>();
-                        l.Add(t);
+                        ref int first = ref System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault(_grid, key, out bool had);
+                        _inCell.Add((t, had ? first : -1)); first = _inCell.Count - 1;
                     }
         }
     }
@@ -377,6 +417,12 @@ public sealed class BodySurface
         if (mark == null || mark.Length < Tris.Count) t_mark = mark = new int[Math.Max(Tris.Count, 4096)];
         int gen = ++t_gen;
         if (gen == int.MaxValue) { Array.Clear(mark); t_gen = gen = 1; }
+        if (_wide.Count > 0 && outside <= maxDist) foreach (int t in _wide)
+        {
+            if (accept != null && (t >= TriSrc.Count || !accept(TriSrc[t]))) continue;
+            var (a, b, c) = Tris[t]; var (cp, bar) = ClosestOnTri(q, P[a], P[b], P[c]); float d = (cp - q).LengthSquared();
+            if (d <= maxDist * maxDist && (d < bestSq || (d == bestSq && t < bt))) { bestSq = d; bt = t; bp = cp; bbar = bar; }
+        }
         for (int r = 0; r <= maxRing; r++)
         {
             // every cell in ring r is at least (r - 1) cells away
@@ -395,9 +441,9 @@ public sealed class BodySurface
                     {
                         if (z < 0 || z >= _nz) continue;
                         if (!_grid.TryGetValue(Key(x, y, z), out var l)) continue;
-                        foreach (int t in l)
+                        for (int e = l; e >= 0; e = _inCell[e].next)
                         {
-                            if (mark[t] == gen) continue;
+                            int t = _inCell[e].tri; if (mark[t] == gen) continue;
                             mark[t] = gen;
                             if (accept != null && (t >= TriSrc.Count || !accept(TriSrc[t]))) continue;
                             var (a, b, c) = Tris[t];
@@ -411,7 +457,7 @@ public sealed class BodySurface
         }
         float best = bestSq;
         if (bt < 0) return (float.MaxValue, new Dictionary<string, float>(), q, -1, default);
-        if (!weights) return (MathF.Sqrt(best), new Dictionary<string, float>(), bp, bt, bbar);
+        if (!weights || ShapeOnly) return (MathF.Sqrt(best), None, bp, bt, bbar);
         var (ta, tb, tc) = Tris[bt];
         var res = new Dictionary<string, float>();
         void Acc(int vi, float f)
@@ -423,8 +469,10 @@ public sealed class BodySurface
         return (MathF.Sqrt(best), res, bp, bt, bbar);
     }
 
+    static readonly Dictionary<string, float> None = new();
+
     // Ericson, Real-Time Collision Detection 5.1.5; returns point and barycentrics
-    static (Vector3, Vector3) ClosestOnTri(Vector3 p, Vector3 a, Vector3 b, Vector3 c)
+    internal static (Vector3 at, Vector3 bar) ClosestOnTri(Vector3 p, Vector3 a, Vector3 b, Vector3 c)
     {
         var ab = b - a; var ac = c - a; var ap = p - a;
         float d1 = Vector3.Dot(ab, ap), d2 = Vector3.Dot(ac, ap);

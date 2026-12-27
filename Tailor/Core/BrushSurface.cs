@@ -54,7 +54,7 @@ public sealed class BrushSurface
     }
 
     /// <summary>Bends the piece to these bones (one matrix per name in Bones; null: that bone isn't there) and finds it on the screen.</summary>
-    public void Pose(Matrix4x4?[] bones, Matrix4x4 viewProj, Vector2 at, Vector2 size)
+    public void Pose(Matrix4x4?[] bones, Matrix4x4 viewProj, Vector2 at, Vector2 size, Func<int, Vector3>? where = null)
     {
         var bm = new Matrix4x4[bones.Length]; var ok = new bool[bones.Length];
         for (int i = 0; i < bones.Length; i++) if (bones[i] is { } m) { bm[i] = m; ok[i] = true; }
@@ -62,14 +62,21 @@ public sealed class BrushSurface
         {
             for (int i = lo; i < hi; i++)
             {
-                Vector3 acc = Vector3.Zero; float tot = 0; Depth[i] = 0;
-                for (int k = _from[i]; k < _from[i + 1]; k++) { int b = _bone[k]; if (!ok[b]) continue; acc += Vector3.Transform(P[i], bm[b]) * _w[k]; tot += _w[k]; }
+                Vector3 acc = Vector3.Zero, p = where == null ? P[i] : where(i); float tot = 0; Depth[i] = 0;
+                for (int k = _from[i]; k < _from[i + 1]; k++) { int b = _bone[k]; if (!ok[b]) continue; acc += Vector3.Transform(p, bm[b]) * _w[k]; tot += _w[k]; }
                 if (tot <= 1e-6f) continue;
                 World[i] = acc / tot;
                 var c = Vector4.Transform(new Vector4(World[i], 1f), viewProj); if (c.W <= 0.01f) continue;
                 Screen[i] = new Vector2(at.X + (c.X / c.W * 0.5f + 0.5f) * size.X, at.Y + (0.5f - c.Y / c.W * 0.5f) * size.Y); Depth[i] = c.W;
             }
         });
+    }
+
+    /// <summary>0.3.1: the bone these points mostly hang from.</summary>
+    public string Anchor(IEnumerable<int> points)
+    {
+        var sum = new Dictionary<string, float>(); foreach (int i in points) for (int k = _from[i]; k < _from[i + 1]; k++) sum[Bones[_bone[k]]] = sum.GetValueOrDefault(Bones[_bone[k]]) + _w[k];
+        return sum.Count == 0 ? "j_kao" : GizmoMath.Anchor(sum);
     }
 
     static void Many(int n, Action<int, int> work)

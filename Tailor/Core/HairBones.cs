@@ -184,7 +184,7 @@ public sealed class HairLock
         var col = pts.Where(p => p.Y < c.Y && new Vector2(p.X - c.X, p.Z - c.Z).LengthSquared() < 0.25f * 0.25f).OrderByDescending(p => p.Y).ToList();
         var drift = Vector2.Zero;
         int lo = 0;
-        for (float y = c.Y - Step; y > c.Y - 1.6f; y -= Step)
+        for (float y = c.Y - Step; y > c.Y - 1.6f && line.Count < 200; y -= Step)
         {
             var prev = line[^1];
             var guess = new Vector2(prev.X, prev.Z) + drift;
@@ -481,7 +481,8 @@ public sealed class HairBonePlan
         var sorted = lp.OrderByDescending(p => p.Y).ToList();
         var line = new List<Vector3>();
         int lo = 0;
-        for (float y = yRoot - 0.005f; y > yMin - 0.005f; y -= 0.01f)
+        int steps = 0;      // 0.3.2: ten metres at most (a point far down went on for ever)
+        for (float y = yRoot - 0.005f; y > yMin - 0.005f && steps < 1000; y -= 0.01f, steps++)
         {
             float hi = y + 0.0125f, low = y - 0.0125f;
             while (lo < sorted.Count && sorted[lo].Y > hi) lo++;

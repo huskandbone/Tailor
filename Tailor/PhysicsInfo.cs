@@ -59,6 +59,7 @@ public sealed class PhysicsLoader
     bool _tuneRead;
     DateTime _previewAt = DateTime.MaxValue;
     int _previewN;
+    volatile bool _closed;
     public string OwnFolder => Path.Combine(_p.Penumbra.ModDirectory(), OwnMod);
 
     public AreaTune TuneOf(PhysArea a) { if (!Tune.TryGetValue(a, out var t)) Tune[a] = t = new AreaTune(); return t; }
@@ -86,6 +87,7 @@ public sealed class PhysicsLoader
             catch (Exception e) { err = e.Message; }
             _p.Framework.RunOnFrameworkThread(() =>
             {
+                if (_closed) return;      // Tailor was switched off meanwhile: nothing would take the preview down again
                 if (err.Length > 0) { TuneNote = "Couldn't show it: " + err; return; }
                 if (!_p.Penumbra.PreviewAs(PreviewTag, PreviewPriority, new Dictionary<string, string> { [gp] = file }, out var e2)) { TuneNote = "Couldn't show it: " + e2; return; }
                 Previewing = true; TuneNote = "";
@@ -95,7 +97,7 @@ public sealed class PhysicsLoader
     }
 
     /// <summary>When Tailor closes: the preview goes (Penumbra keeps temporary mods otherwise).</summary>
-    public void Close() { if (Previewing) { _p.Penumbra.StopPreviewAs(PreviewTag, PreviewPriority); _p.Penumbra.RedrawPlayer(); } }
+    public void Close() { _closed = true; if (Previewing) { _p.Penumbra.StopPreviewAs(PreviewTag, PreviewPriority); _p.Penumbra.RedrawPlayer(); } }
 
     public void StopPreview()
     {
@@ -129,29 +131,38 @@ public sealed class PhysicsLoader
             try
             {
                 var (file, n) = BodyPhysics.Apply(b, tune); chains = n;
-                Directory.CreateDirectory(folder);
-                var full = Path.Combine(folder, gp.Replace('/', Path.DirectorySeparatorChar));
-                Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-                File.WriteAllBytes(full, file);
-                File.WriteAllText(Path.Combine(folder, SettingsFile), BodyPhysics.Save(tune));
-                var meta = new System.Text.Json.Nodes.JsonObject
+                void Fill(string to)
                 {
-                    ["FileVersion"] = 3, ["Name"] = OwnMod, ["Author"] = "Tailor",
-                    ["Description"] = $"Body physics changed in Tailor, on top of {from}. Turn this mod off to go back to it.",
-                    ["Version"] = "1.0", ["Website"] = "", ["ModTags"] = new System.Text.Json.Nodes.JsonArray(),
-                };
-                File.WriteAllText(Path.Combine(folder, "meta.json"), meta.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
-                var files = new System.Text.Json.Nodes.JsonObject();
-                foreach (var f in Directory.EnumerateFiles(Path.Combine(folder, "chara"), "*.phyb", SearchOption.AllDirectories))
-                    files[Path.GetRelativePath(folder, f).Replace(Path.DirectorySeparatorChar, '/')] = Path.GetRelativePath(folder, f);
-                var def = new System.Text.Json.Nodes.JsonObject
-                {
-                    ["Name"] = "", ["Priority"] = 0, ["Files"] = files, ["FileSwaps"] = new System.Text.Json.Nodes.JsonObject(),
-                    ["Manipulations"] = new System.Text.Json.Nodes.JsonArray(),
-                };
-                File.WriteAllText(Path.Combine(folder, "default_mod.json"), def.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+                    var full = Path.Combine(to, gp.Replace('/', Path.DirectorySeparatorChar));
+                    Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+                    // 0.2.95: each file whole or not at all (the game may be reading the one from before)
+                    void Put(string name, string text) => BackupStore.WriteAtomic(Path.Combine(to, name), System.Text.Encoding.UTF8.GetBytes(text));
+                    BackupStore.WriteAtomic(full, file);
+                    Put(SettingsFile, BodyPhysics.Save(tune));
+                    var meta = new System.Text.Json.Nodes.JsonObject
+                    {
+                        ["FileVersion"] = 3, ["Name"] = OwnMod, ["Author"] = "Tailor",
+                        ["Description"] = $"Body physics changed in Tailor, on top of {from}. Turn this mod off to go back to it.",
+                        ["Version"] = "1.0", ["Website"] = "", ["ModTags"] = new System.Text.Json.Nodes.JsonArray(),
+                    };
+                    Put("meta.json", meta.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+                    var files = new System.Text.Json.Nodes.JsonObject();
+                    foreach (var f in Directory.EnumerateFiles(Path.Combine(to, "chara"), "*.phyb", SearchOption.AllDirectories))
+                        files[Path.GetRelativePath(to, f).Replace(Path.DirectorySeparatorChar, '/')] = Path.GetRelativePath(to, f);
+                    var def = new System.Text.Json.Nodes.JsonObject
+                    {
+                        ["Name"] = "", ["Priority"] = 0, ["Files"] = files, ["FileSwaps"] = new System.Text.Json.Nodes.JsonObject(),
+                        ["Manipulations"] = new System.Text.Json.Nodes.JsonArray(),
+                    };
+                    Put("default_mod.json", def.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+                }
+                // 0.2.96: the first time, whole or not there (the next save took a half-made one for one Penumbra knows)
+                if (isNew) BackupStore.NewFolder(folder, Fill); else Fill(folder);
             }
-            catch (Exception e) { err = e.Message; }
+            catch (Exception e)
+            {
+                err = e.Message;
+            }
             _p.Framework.RunOnFrameworkThread(() =>
             {
                 Saving = false;
@@ -317,13 +328,8 @@ public sealed class PhysicsLoader
         // 0.2.71: the base for changes - with Tailor's own physics on, the physics mod's own file for the ticked options
         string baseFile = info.Tailored ? "" : path;
         byte[]? baseVanilla = vanilla;
-        if (info.Tailored)
-        {
-            if (_lastModDir.Length > 0) baseFile = BodyPhysics.ModFileFor(Path.Combine(_p.Penumbra.ModDirectory(), _lastModDir), info.GamePath, info.Chosen);
-            if (baseFile.Length == 0) try { baseVanilla = Plugin.Data.GetFile(info.GamePath)?.Data; } catch { }
-            info.BaseFrom = baseFile.Length > 0 ? _lastModName : "the game's own physics";
-        }
-        else info.BaseFrom = info.ModName;
+        string lastDir = _lastModDir, lastName = _lastModName, modsDir = _p.Penumbra.ModDirectory();
+        info.BaseFrom = info.ModName;
         Task.Run(() =>
         {
             string note;
@@ -334,6 +340,17 @@ public sealed class PhysicsLoader
                 note = "";
             }
             catch (Exception e) { note = "Couldn't read the physics file: " + e.Message; }
+            // 0.2.95: the reading and the sums here, not on the game's frame ("physics" in frame-costs.log)
+            if (ph != null)
+                try { var ar = PhysicsReport.Areas(ph); var sim = PhysicsReport.Simulated(ph); info.Phyb = ph; info.Areas = ar; info.Simulated = sim; }
+                catch (Exception e) { ph = null; note = "Couldn't read the physics file: " + e.Message; }
+            if (info.Tailored)
+            {
+                try { if (lastDir.Length > 0) baseFile = BodyPhysics.ModFileFor(Path.Combine(modsDir, lastDir), info.GamePath, info.Chosen); }
+                catch (Exception e) { Plugin.Log.Warning(e, "Tailor: looking for the physics mod's own file"); }
+                if (baseFile.Length == 0) try { baseVanilla = Plugin.Data.GetFile(info.GamePath)?.Data; } catch { }
+                info.BaseFrom = baseFile.Length > 0 ? lastName : "the game's own physics";
+            }
             byte[]? bs = null; Dictionary<PhysArea, PhysAreaInfo>? ba = null;
             try { bs = baseFile.Length > 0 ? System.IO.File.ReadAllBytes(baseFile) : baseVanilla; if (bs != null) ba = PhysicsReport.Areas(PhybFile.Read(bs)); }
             catch { bs = null; }
@@ -341,12 +358,6 @@ public sealed class PhysicsLoader
             {
                 Loading = false;
                 info.Note = note;
-                if (ph != null)
-                {
-                    info.Phyb = ph;
-                    info.Areas = PhysicsReport.Areas(ph);
-                    info.Simulated = PhysicsReport.Simulated(ph);
-                }
                 info.Base = bs; if (ba != null) info.BaseAreas = ba;
                 Info = info;
             });

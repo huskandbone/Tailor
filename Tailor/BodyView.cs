@@ -16,7 +16,7 @@ using Tailor.Core;
 
 namespace Tailor;
 
-public sealed class BodyView : IDisposable
+public sealed partial class BodyView : IDisposable
 {
     public const int GizmoId = 0x7A10;
     public const int MinW = 200, MinH = 260;
@@ -31,7 +31,7 @@ public sealed class BodyView : IDisposable
     public bool ShowBody = true, ShowFace = true, ShowClothes;
     public bool GizmoOn = true;
     public ImGuizmoOperation Op = ImGuizmoOperation.Translate;
-    public enum Tool { Gizmo, Grab, PushOut, PullIn, FixClip, MatchSkin, Smooth, Stiffen, Loosen, Bones, Paint, BlurBounce, SmoothShape, Group, MoveStrand, Cut, Select, Relax, Bridge }
+    public enum Tool { Gizmo, Grab, PushOut, PullIn, FixClip, MatchSkin, Smooth, Stiffen, Loosen, Bones, Paint, BlurBounce, SmoothShape, Group, MoveStrand, Cut, Select, Relax, Bridge, Pieces }
     /// <summary>0.1.25, the Paint brush: the hair bone it paints on ("j_kao": back onto the head).</summary>
     public string PaintBone = "";
     /// <summary>0.1.26: a bone picked in the list of which hair each bone carries - the hair shows its share (Hair: sway).</summary>
@@ -50,7 +50,7 @@ public sealed class BodyView : IDisposable
     public bool BrushPartOnly;
     /// <summary>0.2.37, Cut away: the whole loose strand under the mouse (else only what's inside the brush).</summary>
     public bool CutWhole = true;
-    Dictionary<int, HashSet<int>>? _markSnap;
+    Dictionary<int, HashSet<int>>? _markSnap; byte[]? _pieceMarks;
     HashSet<int>? _lockSnap, _tickSnap;
     /// <summary>0.2.38, Select: the whole strand under the mouse (else what's inside the brush).</summary>
     public bool SelectWhole = true;
@@ -119,7 +119,7 @@ public sealed class BodyView : IDisposable
     };
     static readonly PhysArea?[] AreaChoices = { null, PhysArea.Chest, PhysArea.Butt, PhysArea.Belly, PhysArea.Thighs, PhysArea.Groin };
 
-    public BodyView(Plugin p) { _p = p; }
+    public BodyView(Plugin p) { _p = p; Loose = new PieceTool(p); }
 
     /// <summary>Pieces drawn in your character's own shape, with your face, ears and hair:
     /// everything but the body slots.</summary>
@@ -182,6 +182,7 @@ public sealed class BodyView : IDisposable
     /// <summary>Centres on the picked part (or the whole piece) and zooms in.</summary>
     static string PartLabel(Session s, int part)
     {
+        if (s.JewelName(part) is { Length: > 0 } jewel) return $" ({jewel})";
         var pp = s.PickedParts.FirstOrDefault(a => a.Part == part) ?? s.MashAddedList.FirstOrDefault(a => a.Part == part);
         if (pp != null) return $" ({pp.Name})";
         if (s.Model == null) return "";
@@ -190,6 +191,16 @@ public sealed class BodyView : IDisposable
         var me = s.Model.Meshes[lm[part]];
         string mat = me.MaterialIndex < s.Model.MaterialNames.Count ? System.IO.Path.GetFileNameWithoutExtension(s.Model.MaterialNames[me.MaterialIndex]) : "";
         return mat.Length > 0 ? $" ({mat})" : "";
+    }
+
+    /// <summary>0.4.0: a click picks the spot one of your own piercings goes on.</summary>
+    void JewelSpot(int id, bool charSpace)
+    {
+        var s = _p.Session; Vector3? at = null;
+        if (id <= -2 && _piece is { } pv && -2 - id < pv.Where.Count) { var (part, v) = pv.Where[-2 - id]; at = s.AsOpened(part, v) ?? (s.Refit == null ? pv.P[-2 - id] : null); }
+        else if (id >= 0 && !charSpace && s.Refit == null && _p.Body is { } b && id < b.P.Count) at = b.P[id];
+        ImGui.SetTooltip(at != null ? "Click: the piercing goes in the skin here" : "Click the spot on the skin");
+        if (at != null && ImGui.IsMouseClicked(ImGuiMouseButton.Left)) { s.JewelSpot = at; s.JewelClick = false; }
     }
 
     void FramePart(int selected)
@@ -362,6 +373,7 @@ public sealed class BodyView : IDisposable
                              "Zoom: the mouse wheel - toward where the mouse is.\n" +
                              "Double-click empty space: back to the front, fitted.\n" +
                              "Resize the window to make the picture bigger.");
+        if (Using != Tool.Pieces && Loose.Dragging) Loose.Stop();
         if (!physicsOnly && havePiece) Tools(s, selected, hair);
 
         // the picture fills the rest of the window (less the legend)
@@ -387,13 +399,18 @@ public sealed class BodyView : IDisposable
         var lk = LockedOf(s);
         _lockSnap = lk.Count == 0 ? null : new HashSet<int>(lk);
         string focusKey = (focus == null ? "" : string.Join(",", focus)) + "|o" + (sel >= 0 ? Others : 0) + "|s" + s.SelectVersion
-                          + "|l" + string.Join(",", lk.OrderBy(x => x)) + "|t" + string.Join(",", _p.Main.TickedParts);
+                          + (Using == Tool.Pieces && havePiece && !physicsOnly ? "|p" + Loose.MarkKey : "") + "|l" + string.Join(",", lk.OrderBy(x => x)) + "|t" + string.Join(",", _p.Main.TickedParts);
         _tickSnap = _p.Main.TickedParts.Count > 1 ? new HashSet<int>(_p.Main.TickedParts) : null;
-        _markSnap = s.SelectedPoints.Count == 0 ? null : s.SelectedPoints.ToDictionary(k => k.Key, k => k.Value.ToHashSet());
         var key = (body, phys, mode, cam, Area, FitPiece, (ShowHair, ShowBody, ShowFace, ShowClothes), sel, _p.Donors.Version, charSpace,
                    mode == ViewMode.BodyPhysics ? null : s.Shown, (W, H, ss), focusKey + (mode == ViewMode.HairGroups && PullApart ? "|apart" : ""));
         if (!_busy && !Equals(key, _shownKey))
+        {
+            // 0.2.95: only when a picture is made (every picked point was copied on every frame). A part's points are a new set each
+            // time they change (Session.SelectAt), so the sets themselves can be shared with the worker
+            _pieceMarks = Using == Tool.Pieces ? Loose.Marks : null;
+            _markSnap = s.SelectedPoints.Count == 0 ? null : new Dictionary<int, HashSet<int>>(s.SelectedPoints);
             Start(key, body, phys, mode, havePiece ? s.Shown : null, charSpace, charSpace ? s.Item!.Race : "", sel, cam, W, H, ss, focus);
+        }
 
         if (_tex != null && _frame != null)
         {
@@ -408,7 +425,8 @@ public sealed class BodyView : IDisposable
             int id = over && x < _frame.W && y < _frame.H && _pick.Length == _frame.W * _frame.H ? _pick[y * _frame.W + x] : -1;
             bool gizmoBusy = false, boneBusy = false;
             bool brushing = Using is not (Tool.Gizmo or Tool.Bones) && !(lockTool && s.Placing) && !physicsOnly && mode != ViewMode.BodyPhysics && havePiece;
-            if (_nav == Nav.None)
+            if (_nav == Nav.None && s.JewelClick && havePiece) { JewelSpot(id, charSpace); gizmoBusy = true; }
+            else if (_nav == Nav.None)
             {
                 if (lockTool && (Using == Tool.Bones || s.Placing)) boneBusy = BoneTool(min, over, id);
                 else if (!physicsOnly && mode != ViewMode.BodyPhysics && GizmoOn && Using == Tool.Gizmo && havePiece)
@@ -421,7 +439,8 @@ public sealed class BodyView : IDisposable
                     if (io.KeyCtrl && (ImGui.IsKeyPressed(ImGuiKey.Y) || (io.KeyShift && ImGui.IsKeyPressed(ImGuiKey.Z)))) s.RedoMove();
                     else if (io.KeyCtrl && ImGui.IsKeyPressed(ImGuiKey.Z)) s.UndoMove();
                 }
-                if (brushing) Brush(min, over, selected, charSpace);
+                if (brushing && Using == Tool.Pieces) gizmoBusy = PiecesInView(min, over, charSpace);
+                else if (brushing) Brush(min, over, selected, charSpace);
                 else if (over && !gizmoBusy && !boneBusy) Hover(body, mode, onPart, min);
             }
             // 0.1.18: the new hair bones, drawn over the hair (lines down each lock, a dot per bone, the root bigger). 0.1.19: the
@@ -587,6 +606,8 @@ public sealed class BodyView : IDisposable
         (Tool.Select, "Select", "Click a piece: it and everything joined to it is selected (pink), like Blender's L - one bar, chain,\n" +
                                 "ring or strand. Click more to add them; Shift+click takes one off again. Whole piece off: what's inside\n" +
                                 "the brush. Then Move the selection: the gizmo moves, turns and sizes just that (here or on your character)."),
+        (Tool.Pieces, "Pick pieces", "Pick loose pieces - a buckle, a button, a strand - by click, box or paint, and move, turn or size them\n" +
+                                     "together, right here. They stay in the part they're in."),
         (Tool.Cut, "Cut away", "Mashup: click a piece of hair to take it away - the whole strand under the mouse, or (Whole strand off)\n" +
                                "just what's inside the brush. Mirror left/right cuts the other side too. Undo takes the last cut back."),
         (Tool.MoveStrand, "Move strand", "Hair: drag a strand - the whole strand moves, its root stays on the scalp and it bends\n" +
@@ -622,12 +643,12 @@ public sealed class BodyView : IDisposable
     static readonly (string title, Tool[] tools)[] ForClothes =
     {
         ("Skin shows through", new[] { Tool.FixClip, Tool.MatchSkin, Tool.PushOut }),
-        ("Its shape", new[] { Tool.Select, Tool.Grab, Tool.PullIn, Tool.SmoothShape, Tool.Relax, Tool.Bridge }),     // 0.2.74: Select, Relax, Bridge
+        ("Its shape", new[] { Tool.Pieces, Tool.Select, Tool.Grab, Tool.PullIn, Tool.SmoothShape, Tool.Relax, Tool.Bridge }),     // 0.2.74: Select, Relax, Bridge
         ("How it moves", new[] { Tool.Smooth, Tool.BlurBounce }),
     };
     static readonly (string title, Tool[] tools)[] ForHair =
     {
-        ("Its shape", new[] { Tool.Select, Tool.Cut, Tool.MoveStrand, Tool.Grab, Tool.PushOut, Tool.PullIn, Tool.SmoothShape, Tool.Relax }),
+        ("Its shape", new[] { Tool.Pieces, Tool.Select, Tool.Cut, Tool.MoveStrand, Tool.Grab, Tool.PushOut, Tool.PullIn, Tool.SmoothShape, Tool.Relax }),
         ("How it moves", new[] { Tool.Smooth, Tool.Stiffen, Tool.Loosen, Tool.Paint, Tool.Group }),
     };
 
@@ -690,6 +711,7 @@ public sealed class BodyView : IDisposable
         [Tool.MoveStrand] = "Drag a strand: all of it moves, its root stays on the scalp.",
         [Tool.Cut] = "Click a strand to take it away (Mashup). Fade or hide the other parts to reach the one you want.",
         [Tool.Select] = "Click strands to select them (pink), then Make it a part - then move, size or brush just that.",
+        [Tool.Pieces] = "Click a loose piece to pick it, Shift-click to add more; then drag the arrows, rings or boxes to move, turn or size them.",
         [Tool.PushOut] = "Click or hold where the body pokes through: the cloth moves straight away from the skin, softly at the edge.",
         [Tool.PullIn] = "Click or hold where the cloth stands off too far: it moves in toward the skin, softly at the edge.",
         [Tool.FixClip] = "Click where skin shows through: the cloth there goes just outside the skin, and the cloth around eases out.",
@@ -781,6 +803,12 @@ public sealed class BodyView : IDisposable
 
     void BrushSettings(Session s, bool hair, float width)
     {
+        if (Using == Tool.Pieces)
+        {
+            Loose.Tick(); PiecesPanel.Draw(Loose, width, width == 300 ? "e" : "v"); if (_p.World.BrushStatus.Length > 0) Theme.Wrapped(_p.World.BrushStatus, Theme.Muted);
+            var held = LockedOf(s); if (held.Count > 0) { ImGui.TextDisabled($"Locked: part {string.Join(", ", held.OrderBy(x => x).Select(x => x + 1))}"); ImGui.SameLine(); if (ImGui.SmallButton("Unlock all##ppul")) held.Clear(); }
+            return;
+        }
         if (Using == Tool.Paint && hair) PaintPicker(s);
         if (Using == Tool.MatchSkin && !hair) MatchFromPicker(s, width);
         if (Using == Tool.Group)
@@ -1025,7 +1053,7 @@ public sealed class BodyView : IDisposable
         if (s.Model is not { } m || part < 0) return false;
         int mi = m.LodMeshes(0).Skip(part).DefaultIfEmpty(-1).First();
         if (mi < 0 || m.Meshes[mi].MaterialIndex >= m.MaterialNames.Count) return false;
-        return BodySurface.StaysPut(m.MaterialNames[m.Meshes[mi].MaterialIndex], m.Meshes[mi].VertexCount);
+        return BodySurface.StaysPut(m, mi);
     }
 
     void Brush(Vector2 min, bool over, int selected, bool charSpace)
@@ -1346,6 +1374,7 @@ public sealed class BodyView : IDisposable
         return ImGuizmo.IsOver() || ImGuizmo.IsUsing();
     }
 
+    PieceView? _bendFor; int _bendPart; string _bendBone = "j_kao";
     /// <summary>The racial deformer matrix of the bone the part mostly hangs from (identity if none).</summary>
     Matrix4x4 BendMatrix(int selected)
     {
@@ -1353,14 +1382,17 @@ public sealed class BodyView : IDisposable
         var chain = _p.Donors.Chain(s.Item?.Race ?? "", _p.Donors.CharRace);
         if (chain == null) return Matrix4x4.Identity;
         var pv = _piece;
+        // 0.2.95: worked out once for the piece as it's drawn and the picked part (it added up every point's weights on every frame)
         string bone = "j_kao";
-        if (pv != null)
+        if (pv != null && ReferenceEquals(pv, _bendFor) && selected == _bendPart) bone = _bendBone;
+        else if (pv != null)
         {
             var sum = new Dictionary<string, float>();
             for (int i = 0; i < pv.P.Count; i++)
                 if (selected < 0 || pv.Where[i].part == selected)
                     foreach (var kv in pv.W[i]) sum[kv.Key] = sum.GetValueOrDefault(kv.Key) + kv.Value;
             if (sum.Count > 0) bone = sum.OrderByDescending(kv => kv.Value).First().Key;
+            _bendFor = pv; _bendPart = selected; _bendBone = bone;
         }
         return chain.TryGetValue(bone, out var a) || chain.TryGetValue("j_kao", out a) ? a.ToMatrix() : Matrix4x4.Identity;
     }
@@ -1419,6 +1451,7 @@ public sealed class BodyView : IDisposable
                 float[]? vals = mode == ViewMode.BodyPhysics ? WeightView.BodyPhysics(body, phys.Loaded ? phys.Areas : null, phys.Simulated, area) : null;
                 if (piece != null)
                 {
+                    var pm = _pieceMarks; piece.Pieces = pm != null && pm.Length == piece.P.Count ? pm : null;
                     var ms = _markSnap;
                     if (ms == null) piece.Marked = null;
                     else
@@ -1431,6 +1464,7 @@ public sealed class BodyView : IDisposable
                 var img = WeightView.Render(shownBody, vals, piece, mode, cam, w, h, out var pick, out var frame, zoom, ss, extras, selected, swayOn: focus, others: Others, drawBody: drawBody, locked: _lockSnap, ticked: _tickSnap);
                 _p.Framework.RunOnFrameworkThread(() =>
                 {
+                    if (_gone) return;      // Tailor was switched off meanwhile: nothing would let the picture go
                     var old = _tex;
                     _tex = Plugin.Textures.CreateFromRaw(RawImageSpecification.Rgba32(w, h), img, "Tailor body view");
                     old?.Dispose();
@@ -1537,5 +1571,6 @@ public sealed class BodyView : IDisposable
         }
     }
 
-    public void Dispose() { _tex?.Dispose(); _tex = null; }
+    bool _gone;
+    public void Dispose() { _gone = true; Loose.Dispose(); _tex?.Dispose(); _tex = null; }
 }

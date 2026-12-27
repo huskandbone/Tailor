@@ -31,6 +31,7 @@ public static class Follow
     public const string PieceShell = "pieceshell";
     /// <summary>0.2.66, hair mashups (Fit onto): an added section rests over the rest of the hair (pushed out from the head).</summary>
     public const string HairBase = "hairbase";
+    public const string Seam = "hairseam";       // 0.3.0: a mashup section's seams (HairSeam)
     public const string Near = "near";      // 0.2.73: neighbours follow a moved part (not a donor)
     /// <summary>0.2.47: "part:N" - another part of the same piece (its own weights, LOD 0 part N).</summary>
     public static int PartOf(string what) => what.StartsWith("part:") && int.TryParse(what[5..], out int n) ? n : -1;

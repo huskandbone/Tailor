@@ -37,7 +37,8 @@ public sealed class SizeTab
     readonly SizePreview _preview;
     string _confirmBack = "";
 
-    public SizeTab(Plugin p) { _p = p; _preview = new SizePreview(ConvertedCopy); }
+    readonly PutBackPanel _back;                       // 0.4.3: putting back asks first here too, the same way as on the Backups tab
+    public SizeTab(Plugin p, PutBackPanel back) { _p = p; _back = back; _preview = new SizePreview(ConvertedCopy); }
 
     public void Dispose() => _preview.Dispose();
 
@@ -145,12 +146,13 @@ public sealed class SizeTab
     /// <summary>Makes these textures smaller (each to its own target), a backup of each first.</summary>
     void Shrink(List<(SizeFile f, int target)> todo, string what)
     {
-        if (_busy || todo.Count == 0) return;
+        if (_busy || _back.Busy || todo.Count == 0) return;
         _busy = true; _note = ""; _err = "";
         string modRoot = _p.Penumbra.ModDirectory();
         var names = _p.Penumbra.ModList();
         Task.Run(() =>
         {
+            using var at = _p.Backups.TryWorking();
             var done = new List<(string, BackupEntry)>();
             var failed = new List<string>();
             string why = "";
@@ -216,27 +218,14 @@ public sealed class SizeTab
 
     void UndoLast()
     {
-        if (_busy || _lastFix.Count == 0) return;
-        _busy = true; _note = ""; _err = "";
-        var todo = _lastFix.ToList();
-        string modRoot = _p.Penumbra.ModDirectory();
-        Task.Run(() =>
+        if (_busy || _back.Busy || _lastFix.Count == 0) return;
+        _note = ""; _err = "";
+        _back.Ask(_lastFix.Select(x => x.entry).ToList(), "the last fix, Size tab", straight: true, done: r =>
         {
-            int back = 0; var failed = new List<string>();
-            foreach (var (dir, e) in todo)
-            {
-                try { _p.Backups.Restore(e, Path.Combine(modRoot, dir)); back++; }
-                catch (Exception ex) { failed.Add(Path.GetFileName(e.File)); Plugin.Log.Warning(ex, $"Tailor: couldn't put back {e.File}"); }
-            }
-            _p.Framework.RunOnFrameworkThread(() =>
-            {
-                foreach (var d in todo.Select(x => x.modDir).Distinct()) _p.Penumbra.ReloadMod(d);
-                _p.Penumbra.RedrawPlayer();
-                _lastFix = new();
-                _note = $"Put back {back} texture{(back == 1 ? "" : "s")} as they were." + (failed.Count > 0 ? " Couldn't put back: " + string.Join(", ", failed.Take(4)) + "." : "");
-                _busy = false;
-                Scan();
-            });
+            // what's still waiting (a mod that wasn't ticked, or couldn't be written) can be undone later
+            var left = r.Left.Where(x => x.why != BackupStore.AsBefore).Select(x => x.entry.Mod).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            _lastFix = _lastFix.Where(x => left.Contains(x.modDir)).ToList();
+            Scan();
         });
     }
 
@@ -244,46 +233,22 @@ public sealed class SizeTab
     /// changed since by something else (a mod update, another tool) is left as it is and named.</summary>
     void PutAllBack()
     {
-        if (_busy) return;
+        if (_busy || _back.Busy) return;
         _busy = true; _note = ""; _err = "";
         string modRoot = _p.Penumbra.ModDirectory();
         Task.Run(() =>
         {
-            int back = 0, already = 0;
-            var changed = new List<string>(); var failed = new List<string>(); var mods = new HashSet<string>();
-            try
-            {
-                var groups = _p.Backups.List().Where(e => !e.IsSet && e.Note.EndsWith("Size tab", StringComparison.Ordinal))
-                                       .GroupBy(e => (e.Mod, e.File.Replace('\\', '/').ToLowerInvariant()));
-                foreach (var g in groups)
-                {
-                    var first = g.OrderBy(e => e.Saved).First();
-                    var last = g.OrderBy(e => e.Saved).Last();
-                    string target = Path.Combine(modRoot, first.Mod, first.File);
-                    try
-                    {
-                        string now = File.Exists(target) ? BackupStore.Sha(File.ReadAllBytes(target)) : "";
-                        if (now == first.ShaBefore) { already++; continue; }
-                        if (now != last.ShaAfter) { changed.Add(Path.GetFileName(first.File)); continue; }
-                        _p.Backups.Restore(first, Path.Combine(modRoot, first.Mod));
-                        back++; mods.Add(first.Mod);
-                    }
-                    catch (Exception ex) { failed.Add(Path.GetFileName(first.File)); Plugin.Log.Warning(ex, $"Tailor: couldn't put back {first.File}"); }
-                }
-            }
-            catch (Exception ex) { failed.Add(ex.Message); }
+            var back = new List<BackupEntry>(); int already = 0; var changed = new List<string>(); var failed = new List<string>();
+            try { (back, already, changed, failed) = _p.Backups.OfSizeTab(modRoot); }
+            catch (Exception ex) { failed.Add(ex.Message); Plugin.Log.Warning(ex, "Tailor: couldn't read the Size tab's backups"); }
             _p.Framework.RunOnFrameworkThread(() =>
             {
-                foreach (var d in mods) _p.Penumbra.ReloadMod(d);
-                if (back > 0) _p.Penumbra.RedrawPlayer();
-                _lastFix = new();
-                _note = back == 0 && changed.Count == 0 && failed.Count == 0
-                    ? "Nothing to put back: every texture the Size tab changed is already as it was."
-                    : $"Put back {back} texture{(back == 1 ? "" : "s")} as they first were." + (already > 0 ? $" {already} already were." : "");
+                _busy = false;
+                if (back.Count == 0 && changed.Count == 0 && failed.Count == 0) _note = "Nothing to put back: every texture the Size tab changed is already as it was.";
+                else if (already > 0) _note = $"{already} texture{(already == 1 ? " is" : "s are")} as {(already == 1 ? "it" : "they")} first {(already == 1 ? "was" : "were")} already.";
                 if (changed.Count > 0) _err = $"Left as they are, because they changed since (a mod update?): {string.Join(", ", changed.Take(5))}{(changed.Count > 5 ? "..." : "")}.";
                 if (failed.Count > 0) _err += (_err.Length > 0 ? " " : "") + $"Couldn't put back: {string.Join(", ", failed.Take(4))}.";
-                _busy = false;
-                Scan();
+                _back.Ask(back, "every texture the Size tab made smaller", straight: true, done: _ => { _lastFix = new(); string said = _err; Scan(); if (_err.Length == 0) _err = said; });
             });
         });
     }
@@ -336,6 +301,7 @@ public sealed class SizeTab
             ImGui.SetTooltip("Every texture this tab has ever made smaller goes back to how it first was, from its backups.\nOne that changed since (a mod update) is left alone and named.");
         if (_err.Length > 0) Theme.Wrapped(_err, Theme.Rose);
         if (_note.Length > 0) Theme.Wrapped(_note, Theme.Mint);
+        _back.Draw();
         DrawTurnedOff();
         if (!_scanned) return;
         if (_mods.Count == 0) { ImGui.Spacing(); Theme.Wrapped("Nothing from a mod on your character right now.", Theme.Cream); return; }

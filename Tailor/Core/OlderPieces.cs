@@ -55,6 +55,7 @@ public sealed class OlderPieces
         }
         foreach (var dir in Directory.EnumerateDirectories(modsRoot))
         {
+            if (BackupStore.IsMaking(dir)) continue;
             string modDir = Path.GetFileName(dir);
             IEnumerable<string> files;
             try { files = Directory.EnumerateFiles(dir, "*.mdl", SearchOption.AllDirectories).ToList(); }
@@ -81,6 +82,7 @@ public sealed class OlderPieces
     /// <summary>Repairs every piece found (each backed up first; a file changed since the look is left alone).</summary>
     public void FixAll(string modsRoot, BackupStore backups, CancellationToken ct)
     {
+        using var at = backups.TryWorking(); var all = BackupStore.Batch.New("older pieces fixed");      // 0.4.1: put back in one go too
         foreach (var f in Pieces)
         {
             if (ct.IsCancellationRequested) break;
@@ -90,7 +92,7 @@ public sealed class OlderPieces
                 var bytes = File.ReadAllBytes(Path.Combine(modRoot, f.Rel));
                 if (BackupStore.Sha(bytes) != f.Sha) throw new IOException("it changed since the look");
                 var fixedBytes = Repair(bytes) ?? throw new IOException("the repair didn't read back the same");
-                backups.SaveInto(modRoot, f.ModDir, f.ModDir, f.Rel, fixedBytes, f.Sha, "older piece fixed (" + f.Why + ")");
+                backups.SaveSet(modRoot, f.ModDir, f.ModDir, new Dictionary<string, byte[]> { [f.Rel] = fixedBytes }, new Dictionary<string, string> { [f.Rel] = f.Sha }, "older piece fixed (" + f.Why + ")", batch: all);
             }
             catch (Exception e) { lock (Failed) Failed.Add($"{f.ModDir}/{f.Rel}: {e.Message}"); }
             Done++;

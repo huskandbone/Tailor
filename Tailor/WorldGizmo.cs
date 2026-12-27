@@ -95,6 +95,7 @@ public sealed unsafe partial class WorldGizmo : IDisposable
     {
         why = "";
         var s = _p.Session;
+        if (_p.View.Using == BodyView.Tool.Pieces) return false;        // 0.3.1: the picked pieces have their own
         if (!_p.Config.WorldGizmo || s.Item == null || s.Model == null) return false;
         if (_p.Main.ShapeFrame < ImGui.GetFrameCount() - 1) return false;        // Move, scale and reweight isn't open
         if (!_p.Config.LivePreview) { why = "Gizmo on your character: needs Live preview."; return false; }
@@ -458,5 +459,5 @@ public sealed unsafe partial class WorldGizmo : IDisposable
         return chain.TryGetValue("j_kao", out var k) ? k.ToMatrix() : Matrix4x4.Identity;
     }
 
-    public void Dispose() { if (_drag != null) Reset(); _drag = null; _looker.Dispose(); }
+    public void Dispose() { if (_drag != null) Reset(); _drag = null; _looker.Dispose(); _pieceLooker.Dispose(); }
 }

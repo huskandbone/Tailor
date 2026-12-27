@@ -83,7 +83,7 @@ public sealed unsafe partial class WorldGizmo
     {
         why = "";
         var s = _p.Session; var v = _p.View;
-        if (!_p.ViewWindow.IsOpen || v.Using == BodyView.Tool.Gizmo || s.Item == null || s.Model == null) return false;
+        if (!_p.ViewWindow.IsOpen || v.Using is BodyView.Tool.Gizmo or BodyView.Tool.Pieces || s.Item == null || s.Model == null) return false;
         if (!v.WorksOnMe) { why = "On my character: pick a brush (Grab, Pull out, Smooth...)."; return false; }
         if (!_p.Config.LivePreview) { why = "On my character: needs Live preview."; return false; }
         if (s.ShowingOriginal) { why = "On my character: not while the original shows."; return false; }
@@ -96,7 +96,7 @@ public sealed unsafe partial class WorldGizmo
     public void DrawBrush()
     {
         if (_failed) return;
-        try { DrawBrushInner(); }
+        try { DrawBrushInner(); DrawPieces(); }
         catch (Exception e)
         {
             _failed = true;

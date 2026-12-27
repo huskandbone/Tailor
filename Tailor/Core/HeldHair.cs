@@ -148,6 +148,8 @@ public sealed class HeldHair
         }
         return true;
     }
+    /// <summary>0.3.0: some of these points (on your head) are on a strand that hangs.</summary>
+    public bool Hang(IEnumerable<Vector3> rigPoints) => rigPoints.Any(p => U(p.Y) >= Hangs);
     const float Hangs = 1.4f;                                           // a strand that ends lower than this hangs
 
     /// <summary>0.2.22: only the front is held; the rest stays as it was made (HairSettings.HeldFrontOnly).</summary>

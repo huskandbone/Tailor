@@ -89,20 +89,32 @@ public static class HardBits
     /// <summary>These points in the shape they had, moved and turned as one to lie as near as they can to where they're wanted.</summary>
     public static Vector3[] Whole(IReadOnlyList<Vector3> was, IReadOnlyList<Vector3> to)
     {
+        var t = Fit(was, to); var res = new Vector3[was.Count]; for (int i = 0; i < res.Length; i++) res[i] = t.At(was[i]);
+        return res;
+    }
+
+    /// <summary>A whole move: turned round From, which ends up at To.</summary>
+    public readonly record struct Rigid(Vector3 From, Quaternion Turn, Vector3 To)
+    {
+        public Vector3 At(Vector3 p) => To + Vector3.Transform(p - From, Turn);
+    }
+
+    /// <summary>The whole move that takes these points nearest to where they're wanted.</summary>
+    public static Rigid Fit(IReadOnlyList<Vector3> was, IReadOnlyList<Vector3> to)
+    {
         int n = was.Count; Vector3 c0 = Vector3.Zero, c1 = Vector3.Zero; for (int i = 0; i < n; i++) { c0 += was[i]; c1 += to[i]; } c0 /= n; c1 /= n;
-        // the turn that fits best (Müller's way: no flips, and a flat bit is fine)
+        // the turn that fits best (Müller's way: no flips, and a flat bit is fine; a thin bar takes many steps to settle round its own length)
         Vector3 ax = default, ay = default, az = default;
         for (int i = 0; i < n; i++) { var p = was[i] - c0; var q = to[i] - c1; ax += q * p.X; ay += q * p.Y; az += q * p.Z; }
         var rot = Quaternion.Identity;
-        for (int it = 0; it < 40; it++)
+        for (int it = 0; it < 1000; it++)
         {
             var ex = Vector3.Transform(Vector3.UnitX, rot); var ey = Vector3.Transform(Vector3.UnitY, rot); var ez = Vector3.Transform(Vector3.UnitZ, rot);
             var w = (Vector3.Cross(ex, ax) + Vector3.Cross(ey, ay) + Vector3.Cross(ez, az)) / (MathF.Abs(Vector3.Dot(ex, ax) + Vector3.Dot(ey, ay) + Vector3.Dot(ez, az)) + 1e-12f);
             float turn = w.Length(); if (turn < 1e-6f) break;
             rot = Quaternion.Normalize(Quaternion.CreateFromAxisAngle(w / turn, turn) * rot);
         }
-        var res = new Vector3[n]; for (int i = 0; i < n; i++) res[i] = c1 + Vector3.Transform(was[i] - c0, rot);
-        return res;
+        return new(c0, rot, c1);
     }
 
     /// <summary>Bits that touch (the balls and bar of one piercing) as one.</summary>

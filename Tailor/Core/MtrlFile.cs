@@ -52,6 +52,18 @@ public sealed class MtrlFile
         return m;
     }
 
+    /// <summary>0.3.0: the texture this material gives a sampler (by its number), told by what its name says when the file doesn't list it; "": none.</summary>
+    public string TextureOf(uint sampler)
+    {
+        if (_rest.Length >= 12)
+        {
+            int at = 12 + 8 * BitConverter.ToUInt16(_rest, 2) + 8 * BitConverter.ToUInt16(_rest, 4), n = BitConverter.ToUInt16(_rest, 6);
+            for (int i = 0; i < n && at + 12 * i + 12 <= _rest.Length; i++) if (BitConverter.ToUInt32(_rest, at + 12 * i) == sampler && _rest[at + 12 * i + 8] is var t && t < _tex.Count) return _tex[t].path;
+        }
+        var role = sampler switch { 0x0C5EC1F1 => TexRole.Bump, 0x8A4E82B6 => TexRole.Mask, 0x115306BE => TexRole.Colour, _ => TexRole.Other };
+        return role == TexRole.Other ? "" : _tex.Select(t => t.path).FirstOrDefault(p => TexRoles.RoleOf(new[] { p }, p) == role) ?? "";
+    }
+
     /// <summary>Changes texture paths (old -> new; the ones not listed stay).</summary>
     public void Retexture(IReadOnlyDictionary<string, string> map)
     {

@@ -167,6 +167,18 @@ public sealed class ModOptions
         }
     }
 
+    /// <summary>The mod's option groups, in their order, whichever layout it's in.</summary>
+    public List<JsonObject> Groups()
+    {
+        var res = new List<JsonObject>();
+        foreach (var (file, root) in Files)
+        {
+            if (OneFile) { if (root["Groups"] is JsonArray ga) res.AddRange(ga.OfType<JsonObject>()); }
+            else if (file.StartsWith("group_", StringComparison.OrdinalIgnoreCase) && root is JsonObject go) res.Add(go);
+        }
+        return res;
+    }
+
     /// <summary>The mod's default option (always on with the mod) - where an edit goes when no option brings the file. Made
     /// when the mod has none (create), in the layout the mod is in.</summary>
     public Container? Default(bool create = true)
@@ -361,57 +373,75 @@ public sealed class ModOptions
 
     /// <summary>0.2.74: the "Show parts" switches - a multi group, one option per part (all on by default), each turning its
     /// part's attribute on; the default option turns them off, so an unticked part is hidden. The group's other ticks (another
-    /// piece of the same mod, 0.2.75) stay.
+    /// piece of the same mod, 0.2.75) stay. 0.4.2: every tick stays where it is (the places are what other collections remember), and
+    /// what's over the most Penumbra takes in one group goes in the next one.
     /// Returns the files changed.</summary>
-    public HashSet<string> SetPartSwitches(string group, IReadOnlyList<(string attr, string label)> parts, IEnumerable<string> oldAttrs)
+    public HashSet<string> SetPartSwitches(IReadOnlyList<(string attr, string label)> parts, IEnumerable<string> oldAttrs)
     {
         var changed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var drop = new HashSet<string>(oldAttrs.Concat(parts.Select(p => p.attr)), StringComparer.Ordinal);
-        bool IsOurs(JsonNode? n) => n is JsonObject o && string.Equals(o["Type"]?.GetValue<string>(), "Atr", StringComparison.OrdinalIgnoreCase)
-                                    && o["Manipulation"] is JsonObject m && m["Attribute"] is JsonValue v && v.TryGetValue<string>(out var a) && drop.Contains(a);
+        var drop = new HashSet<string>(oldAttrs.Concat(parts.Select(p => p.attr)), StringComparer.Ordinal); var label = new Dictionary<string, string>(); foreach (var p in parts) label.TryAdd(p.attr, p.label);
+        static string AttrOf(JsonNode? n) => n is JsonObject o && o["Type"] is JsonValue t && t.TryGetValue<string>(out var type) && type.Equals("Atr", StringComparison.OrdinalIgnoreCase) && (o["Manipulation"] as JsonObject)?["Attribute"] is JsonValue v && v.TryGetValue<string>(out var a) ? a : "";
         JsonObject Atr(string attr, bool on) => new() { ["Type"] = "Atr", ["Manipulation"] = new JsonObject { ["Attribute"] = attr, ["Entry"] = on } };
         // the default: every switched part off (the group's options turn them on)
         var def = Default()!;
         if (def.Node["Manipulations"] is not JsonArray dm) def.Node["Manipulations"] = dm = new JsonArray();
-        for (int i = dm.Count - 1; i >= 0; i--) if (IsOurs(dm[i])) dm.RemoveAt(i);
-        foreach (var (attr, _) in parts) dm.Add(Atr(attr, false));
+        for (int i = dm.Count - 1; i >= 0; i--) if (drop.Contains(AttrOf(dm[i]))) dm.RemoveAt(i);
+        foreach (var attr in label.Keys) dm.Add((JsonNode)Atr(attr, false));
         changed.Add(def.File);
-        JsonObject Opt(string attr, string label) => OneFile
-            ? new JsonObject { ["Id"] = Guid.NewGuid().ToString(), ["Name"] = label, ["Priority"] = 0, ["Files"] = new JsonObject(), ["Manipulations"] = new JsonArray { Atr(attr, true) } }
-            : new JsonObject { ["Name"] = label, ["Description"] = "", ["Priority"] = 0, ["Files"] = new JsonObject(), ["FileSwaps"] = new JsonObject(), ["Manipulations"] = new JsonArray { Atr(attr, true) } };
-        // 0.2.75: another piece's ticks in the same group stay (they were dropped, with the default still hiding their parts)
-        var mine = OneFile ? ((JsonObject)Files[MetaFile])["Groups"] as JsonArray : null;
-        var groupNow = OneFile ? mine?.OfType<JsonObject>().FirstOrDefault(g => NameOf(g) == group)
-                               : Files.Where(kv => kv.Key.StartsWith("group_", StringComparison.OrdinalIgnoreCase)).Select(kv => kv.Value as JsonObject).FirstOrDefault(g => g != null && NameOf(g) == group);
-        var keep = (groupNow?["Options"] as JsonArray)?.OfType<JsonObject>().Where(o => o["Manipulations"] is JsonArray ms && ms.Count > 0 && !ms.Any(IsOurs))
-                       .Select(o => o.DeepClone()).ToList() ?? new List<JsonNode>();
-        var opts = new JsonArray(keep.Concat(parts.Select(p => (JsonNode)Opt(p.attr, p.label))).ToArray());
-        int count = opts.Count;
-        long all = count >= 32 ? uint.MaxValue : (1L << count) - 1;
-        const string desc = "Made by Tailor: untick a part to hide it.";
-        if (OneFile)
+        JsonObject Opt(string attr, string name) => OneFile
+            ? new JsonObject { ["Id"] = Guid.NewGuid().ToString(), ["Name"] = name, ["Priority"] = 0, ["Files"] = new JsonObject(), ["Manipulations"] = new JsonArray { Atr(attr, true) } }
+            : new JsonObject { ["Name"] = name, ["Description"] = "", ["Priority"] = 0, ["Files"] = new JsonObject(), ["FileSwaps"] = new JsonObject(), ["Manipulations"] = new JsonArray { Atr(attr, true) } };
+        static List<string> AttrsOf(JsonObject o) => (o["Manipulations"] as JsonArray)?.Select(AttrOf).ToList() ?? new();
+
+        // the groups there are, each with its ticks: ours that are still wanted stay in their place, the others go
+        var lists = new SortedDictionary<int, (string file, JsonObject group, List<JsonObject> ticks)>(); var placed = new HashSet<string>();
+        IEnumerable<(string file, JsonObject go)> all = OneFile ? ((Files[MetaFile] as JsonObject)?["Groups"] as JsonArray)?.OfType<JsonObject>().Select(g => (MetaFile, g)) ?? Enumerable.Empty<(string, JsonObject)>()
+                                                               : Files.Where(kv => kv.Key.StartsWith("group_", StringComparison.OrdinalIgnoreCase) && kv.Value is JsonObject).Select(kv => (kv.Key, (JsonObject)kv.Value));
+        foreach (var (file, go) in all.ToList())
         {
-            var root = (JsonObject)Files[MetaFile];
-            if (root["Groups"] is not JsonArray groups) root["Groups"] = groups = new JsonArray();
-            for (int i = groups.Count - 1; i >= 0; i--) if (groups[i] is JsonObject go && NameOf(go) == group) groups.RemoveAt(i);
-            if (count > 0)
-                groups.Add(new JsonObject { ["Type"] = "Multi", ["Id"] = Guid.NewGuid().ToString(), ["Name"] = group, ["Description"] = desc, ["DefaultSettings"] = all, ["Options"] = opts });
-            changed.Add(MetaFile);
-            return changed;
+            if (PartSwitches.IsGroup(NameOf(go)) is not (> 0 and var n) || lists.ContainsKey(n)) continue; var ticks = new List<JsonObject>();
+            foreach (var o in (go["Options"] as JsonArray)?.OfType<JsonObject>() ?? Enumerable.Empty<JsonObject>())
+            {
+                var c = (JsonObject)o.DeepClone(); if (c["Manipulations"] is not JsonArray { Count: > 0 } ms) continue; string name = NameOf(c); bool alone = AttrsOf(c).All(drop.Contains);
+                // (a tick for this file's piece alone takes its new name; one shared with other sizes is another tick then)
+                for (int i = ms.Count - 1; i >= 0; i--) if (AttrOf(ms[i]) is var a && drop.Contains(a)) { if (label.TryGetValue(a, out var now) && (now == name || alone && ms.Count == 1) && placed.Add(a)) c["Name"] = now; else ms.RemoveAt(i); }
+                if (ms.Count > 0) ticks.Add(c);
+            }
+            lists[n] = (file, go, ticks);
         }
-        string? file = Files.FirstOrDefault(kv => kv.Key.StartsWith("group_", StringComparison.OrdinalIgnoreCase) && kv.Value is JsonObject go && NameOf(go) == group).Key;
-        if (count == 0)
+        // 0.4.1: one tick can be for a piercing in every size of an outfit (each size's file has a mark of its own)
+        var over = new List<JsonObject>(); foreach (var l in lists.Values) if (l.ticks.Count > PartSwitches.Most) { over.AddRange(l.ticks.Skip(PartSwitches.Most)); l.ticks.RemoveRange(PartSwitches.Most, l.ticks.Count - PartSwitches.Most); }
+        foreach (var (attr, name) in label)
         {
-            if (file != null) { Files[file] = new JsonObject { ["Version"] = 0, ["Name"] = group, ["Description"] = desc, ["Priority"] = 0, ["Type"] = "Multi", ["DefaultSettings"] = 0, ["Options"] = new JsonArray() }; changed.Add(file); }
-            return changed;
+            if (placed.Contains(attr)) continue;
+            if (Jewels.IsMark(attr) && lists.Values.SelectMany(l => l.ticks).Concat(over).FirstOrDefault(o => NameOf(o) == name && AttrsOf(o) is var on && on.All(Jewels.IsMark) && !on.Any(a => Jewels.SameTag(a, attr))) is { } same) ((JsonArray)same["Manipulations"]!).Add((JsonNode)Atr(attr, true));
+            else over.Add(Opt(attr, name));
         }
-        if (file == null)
+        for (int n = 1; over.Count > 0; n++)
         {
-            int idx = Files.Keys.Count(f => f.StartsWith("group_", StringComparison.OrdinalIgnoreCase)) + 1;
-            file = $"group_{idx:D3}_show parts (tailor).json";
+            if (!lists.TryGetValue(n, out var l)) lists[n] = l = ("", new JsonObject(), new());
+            int room = Math.Min(over.Count, PartSwitches.Most - l.ticks.Count); if (room <= 0) continue; l.ticks.AddRange(over.Take(room)); over.RemoveRange(0, room);
         }
-        Files[file] = new JsonObject { ["Version"] = 0, ["Name"] = group, ["Description"] = desc, ["Priority"] = 0, ["Type"] = "Multi", ["DefaultSettings"] = all, ["Options"] = opts };
-        changed.Add(file);
+
+        const string desc = "Made by Tailor: untick a part to hide it."; var root = Files.GetValueOrDefault(MetaFile) as JsonObject;
+        foreach (var (n, l) in lists)
+        {
+            string name = PartSwitches.GroupAt(n); var opts = new JsonArray(); foreach (var o in l.ticks) opts.Add((JsonNode)o); long on = (1L << l.ticks.Count) - 1;
+            if (OneFile)
+            {
+                changed.Add(MetaFile); if (root!["Groups"] is not JsonArray groups) root["Groups"] = groups = new JsonArray();
+                if (l.ticks.Count == 0) { groups.Remove(l.group); continue; }
+                if (l.file.Length > 0) { l.group["Options"] = opts; l.group["DefaultSettings"] = on; }
+                else groups.Add((JsonNode)new JsonObject { ["Type"] = "Multi", ["Id"] = Guid.NewGuid().ToString(), ["Name"] = name, ["Description"] = desc, ["DefaultSettings"] = on, ["Options"] = opts });
+                continue;
+            }
+            string file = l.file;
+            for (int i = Files.Keys.Count(f => f.StartsWith("group_", StringComparison.OrdinalIgnoreCase)) + 1; file.Length == 0; i++) if ($"group_{i:D3}_{name.ToLowerInvariant()}.json" is var f && !Files.Keys.Any(k => k.StartsWith($"group_{i:D3}_", StringComparison.OrdinalIgnoreCase))) file = f;
+            if (l.file.Length > 0) { l.group["Options"] = opts; l.group["DefaultSettings"] = on; }
+            else Files[file] = new JsonObject { ["Version"] = 0, ["Name"] = name, ["Description"] = desc, ["Priority"] = 0, ["Type"] = "Multi", ["DefaultSettings"] = on, ["Options"] = opts };
+            changed.Add(file);
+        }
+        if (OneFile) changed.Add(MetaFile);
         return changed;
     }
 

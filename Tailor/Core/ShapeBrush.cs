@@ -22,6 +22,7 @@ public sealed class ShapeField
     ShapeField(float reach, bool lift, bool moves = true) { _reach = MathF.Max(0.0005f, reach); _lift = lift; Moves = moves; }
 
     public int Count => _at.Count;
+    public string Note = "";                   // 0.3.0: what it did, to say (HairSeam)
     /// <summary>False: a stroke that fades by distance as before (Grab, Pull out) - only its reach is kept here.</summary>
     public bool Moves { get; }
     /// <summary>How far the stroke reaches: at least the brush, and on cloth with big triangles at least the next points
@@ -35,6 +36,10 @@ public sealed class ShapeField
         foreach (var (at, mv) in moves) f.Add(at, mv, 0f);
         return f;
     }
+
+    /// <summary>0.3.1: a step with picked pieces: by the points' numbers, not by where they are.</summary>
+    public PieceField? Pieces { get; private init; }
+    public static ShapeField Of(PieceField p) => new(0.001f, false) { Pieces = p };
 
     /// <summary>A stroke that fades by distance (Grab, Pull out) out to reach.</summary>
     public static ShapeField ReachOnly(float reach) => new(reach, false, false);

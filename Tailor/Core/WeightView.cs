@@ -90,6 +90,8 @@ public sealed class PieceView
     public Vector3[]? Apart;
     /// <summary>0.2.38: points picked with Select (drawn pink).</summary>
     public bool[]? Marked;
+    /// <summary>0.3.1: loose pieces picked (1) and the ones that match them on the other side (2), in Tailor's own violets.</summary>
+    public byte[]? Pieces;
     /// <summary>0.2.53: the per-point values of the points kept from another view (map: its point -> this one's, -1 = left out).</summary>
     public void FillFor(int[] map, PieceView from)
     {
@@ -361,6 +363,7 @@ public static class WeightView
         Vector3 PieceColour(int i)
         {
             if (piece!.Marked is { } mk && i < mk.Length && mk[i]) return new Vector3(1f, 0.42f, 0.72f);
+            if (piece.Pieces is { } pc && i < pc.Length && pc[i] != 0) return pc[i] == 1 ? new Vector3(0.518f, 0.4f, 0.941f) : new Vector3(0.765f, 0.694f, 1f);
             var c = PieceColourOf(i);
             // 0.2.39: a part picked - in the colour views the others go grey, so it's clear which part the brushes work on
             if (selected >= 0 && mode != ViewMode.Place && !IsPicked(piece.Where[i].part)) c = Vector3.Lerp(c, new Vector3(0.5f, 0.5f, 0.55f), 0.8f);
