@@ -265,8 +265,8 @@ public static class Jewels
 
     // ------------------------------------------------------------------ what they ride
     /// <summary>Gives each piece Tailor put on the skin's weights where it goes in, the same for all its points, so it stays whole when the body
-    /// moves; a dangle has those of the piece it hangs from. A piece that rides its spot already is left as it is, to the byte. Returns the pieces
-    /// changed.</summary>
+    /// moves. 0.4.5: a dangle has those of the skin it lies on, from its hook down (Down): with its hook's all the way it went into the belly at every
+    /// bend. The piece it hangs from goes the same way, or the two come apart. A piece that rides its spot already is left as it is, to the byte. Returns the pieces changed.</summary>
     /// <param name="skins">The skins it may lie on, the one it's drawn on first.</param>
     public static int Ride(MdlFile m, IReadOnlyList<BodySurface> skins)
     {
@@ -277,6 +277,8 @@ public static class Jewels
         for (int i = 0; i < pieces.Count; i++)
         {
             var w = pieces[host[i] >= 0 ? host[i] : i]; var to = SpotWeights(w.P, on[host[i] >= 0 ? host[i] : i]); if (to.Count == 0) continue;
+            // a dangle, and the piece it hangs from: both off the same skin, so they stay hooked in each other
+            if ((host[i] >= 0 || Array.IndexOf(host, i) >= 0) && Down(pieces[i].P, on[host[i] >= 0 ? host[i] : i], to) is { } down) { if (Hang(m, pieces[i], down)) changed++; continue; }
             // its maker's weights stay where they're the spot's own already
             bool same = true; var mean = new Dictionary<string, float>();
             foreach (var g in pieces[i].At.GroupBy(a => a.mesh))
@@ -295,6 +297,59 @@ public static class Jewels
             foreach (var g in pieces[i].At.GroupBy(a => a.mesh)) { var vs = g.Select(a => a.v).ToList(); GearEditor.WriteWeights(m, g.Key, vs, vs.Select(_ => to).ToList()); }
         }
         return changed;
+    }
+
+    /// <summary>How far apart a dangle's skin is looked at; further off than Lies it hangs free; so far past the skin's edge its change is carried on.</summary>
+    const float RowStep = 0.002f, Lies = 0.008f, PastEdge = 0.025f;
+    /// <summary>A share of a bone under this doesn't count. Small on purpose: 1% of a bend at the waist is already as much as the air under a charm. For the same
+    /// reason it has the skin's weights from its very top: blending from its hook's over the first few millimetres puts that end in the skin.</summary>
+    const float Crumb = 0.002f;
+
+    /// <summary>The weights for a dangle by height: those of the skin right behind it. All points of one height have the same, so it doesn't twist. Where the
+    /// skin ends (a top's, at the waist: the rest of it is on the legs) they go on changing as they did above that. Null: it hangs free, or is so short that
+    /// its hook's do.</summary>
+    /// <param name="hook">The weights of the piece it hangs from.</param>
+    public static Func<float, Dictionary<string, float>>? Down(IReadOnlyList<Vector3> pts, BodySurface skin, Dictionary<string, float> hook)
+    {
+        float top = pts.Max(p => p.Y), low = pts.Min(p => p.Y); if (top - low < 2 * RowStep) return null;
+        int rows = (int)MathF.Ceiling((top - low) / RowStep) + 1; float step = (top - low) / (rows - 1); var mid = (pts.Min(p => p.X) + pts.Max(p => p.X)) / 2;
+        var at = new List<(float y, Dictionary<string, float> w)>(); Vector3? first = null;
+        for (int r = 0; r < rows; r++)
+        {
+            float y = top - r * step; var near = pts.Where(p => MathF.Abs(p.Y - y) <= step).ToList(); if (near.Count == 0) continue;
+            var q = new Vector3(mid, y, near.Average(p => p.Z)); var (d, w, on, n) = skin.NearestDetail(q, 0.05f);
+            // past an edge (the nearest skin isn't behind it), off the skin, or round a bend from where it hangs
+            if (d > Lies || MathF.Abs(Vector3.Dot(q - on, n)) < d - 0.0005f) continue;
+            first ??= n; if (Vector3.Dot(first.Value, n) < 0.5f) break;
+            at.Add((y, Follow.Clean(w, Crumb)));
+        }
+        if (at.Count < 2) return null;
+        if (at[0].y < top - Lies) at.Insert(0, (top, hook));
+        // the change just above the edge, over about a centimetre
+        var end = at[^1]; var above = at.LastOrDefault(a => a.y >= end.y + 0.01f); if (above.w == null) above = at[0];
+        Dictionary<string, float> Mix(Dictionary<string, float> a, Dictionary<string, float> b, float t) => Follow.Clean(a.Keys.Union(b.Keys).ToDictionary(k => k, k => MathF.Max(0, a.GetValueOrDefault(k) * (1 - t) + b.GetValueOrDefault(k) * t)), Crumb);
+        Dictionary<string, float> Skin(float y)
+        {
+            if (y >= at[0].y) return at[0].w;
+            if (y <= end.y) return above.y - end.y < 0.004f ? end.w : Mix(above.w, end.w, 1 + MathF.Min(end.y - y, PastEdge) / (above.y - end.y));
+            int i = at.FindIndex(a => a.y <= y); return Mix(at[i - 1].w, at[i].w, (at[i - 1].y - y) / (at[i - 1].y - at[i].y));
+        }
+        return Skin;
+    }
+
+    /// <summary>Gives a dangle its weights by height. False: it has them already.</summary>
+    static bool Hang(MdlFile m, Whole piece, Func<float, Dictionary<string, float>> down)
+    {
+        var to = piece.P.Select(p => down(p.Y)).ToList(); bool same = true;
+        for (int k = 0; k < to.Count && same; k++)
+        {
+            var (mesh, v) = piece.At[k]; var t = m.BoneTables[m.Meshes[mesh].BoneTableIndex]; var have = new Dictionary<string, float>();
+            foreach (var (slot, x) in m.ReadWeights(mesh, v)) if (x > 0 && slot < t.Count) have[m.BoneNames[t[slot]]] = have.GetValueOrDefault(m.BoneNames[t[slot]]) + x / 255f;
+            same = have.Keys.Union(to[k].Keys).All(b => MathF.Abs(have.GetValueOrDefault(b) - to[k].GetValueOrDefault(b)) <= 0.01f);
+        }
+        if (same) return false;
+        foreach (var g in Enumerable.Range(0, to.Count).GroupBy(k => piece.At[k].mesh)) GearEditor.WriteWeights(m, g.Key, g.Select(k => piece.At[k].v).ToList(), g.Select(k => to[k]).ToList());
+        return true;
     }
 
     /// <summary>The skin's weights at the spot a piece goes in: where it's deepest, or where it comes nearest.</summary>

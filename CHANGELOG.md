@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.5
+
+- **Belly button dangles stay out of the skin:** a dangle now moves with the skin right behind it, all the way down. Before, all of it moved as the belly
+  button does, and the lower end went into the belly as soon as the waist bent, long ones most of all. Where a top ends at the waist, it goes on as the
+  skin above it does. Your own hanging pieces get the same.
+- **Dangles you put on before:** open the outfit in Tailor and save it once.
+
 ## 0.4.4
 
 - **Neolithe piercings, one tick for each place:** the list goes the way the body itself switches them: collarbones top, collarbones bottom, chest, above
